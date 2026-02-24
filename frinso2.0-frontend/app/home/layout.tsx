@@ -37,10 +37,33 @@ import {
   AlertCircle,
   Clock,
   LucideIcon,
+  Mail,
+  BellRing,
 } from 'lucide-react'
 
 import ChangePasswordModal from '../components/ChangePasswordModal'
+// Detect parent menu from URL
+function getBaseMenuKey(pathname: string): string {
+  const parts = pathname.split('/').filter(Boolean)
+  // /home/Report/meter-reading → Report
+  return parts[1] || 'overview'
+}
 
+// Exact inner-page titles
+const ROUTE_TITLES: Record<string, string> = {
+  '/home/overview': 'Overview',
+'home/online-devices':'Online Device',
+  '/home/Report': 'Reports',
+  '/home/Report/meter-reading': 'Meter Reading Report',
+  '/home/Report/consumption-summary': 'Consumption Summary',
+  '/home/Report/consumption-summary-2': 'Consumption Summary 2',
+  '/home/Scheduling/stats': 'AC Schedule – Statistics',
+  '/home/Report/statistics-summary': 'Statistics Summary',
+  '/home/Report/all-device-stats': 'All Device Statistics',
+
+  '/home/User_Management': 'User Management',
+  '/home/Device_Provision': 'Device Provision',
+}
 // ==================== RBAC PERMISSIONS (INLINE) ====================
 
 type MenuItemKey = 
@@ -130,12 +153,12 @@ const ALL_MENU_ITEMS: MenuItemConfig[] = [
   { key: 'logs', label: 'Logs', href: '/home/Logs', icon: 'ScrollText' },
   { key: 'tags', label: 'Tags', href: '/home/Tag', icon: 'Tag' },
   { key: 'templates', label: 'Templates', href: '/home/Template', icon: 'FileText' },
-  { key: 'template_dashboard', label: 'Template Dashboards', href: '/home/TemplateDashboardPage', icon: 'FileText' },
+  { key: 'template_dashboard', label: ' Dashboards', href: '/home/DashboardPage', icon: 'FileText' },
   { key: 'mqtt', label: 'MQTT Data', href: '/home/MQTT', icon: 'Wifi' },
   { key: 'tickets', label: 'Tickets', href: '/home/Ticket', icon: 'Ticket' },
   { key: 'scheduling', label: 'Scheduling', href: '/home/Scheduling', icon: 'CalendarClock' },
   { key: 'subscription', label: 'Subscription', href: '/home/Subscription', icon: 'CreditCard' },
-  { key: 'my_subscriptions', label: 'My Subscriptions', href: '/home/my-subscriptions', icon: 'CreditCard' },
+  { key: 'my_subscriptions', label: 'My Subscriptions', href: '/home/my_subscriptions', icon: 'CreditCard' },
   { key: 'server_integration', label: 'Server Integration', href: '/home/Server_Integration', icon: 'Server' },
   { key: 'factory_registry', label: 'Factory Registry', href: '/home/Factory_Registry', icon: 'Factory' },
   { key: 'addmass_rx', label: 'Addmass RX', href: '/home/Addmass_RX', icon: 'RadioTower' },
@@ -204,8 +227,14 @@ interface SubscriptionNotification {
   name: string
   amount: number
   dueDate: string
+  endDate: string
   paymentStatus: 'PENDING' | 'OVERDUE' | 'CANCELLED'
-  type: 'Organization' | 'Vendor' | 'Device'
+  type: 'ORGANIZATION' | 'VENDOR' | 'DEVICE'
+  daysRemaining?: number
+  isExpiringSoon?: boolean
+  isOverdue?: boolean
+  lastReminderSent?: string
+  reminderCount?: number
 }
 
 /* ---------------- PAGE TITLE MAP ---------------- */
@@ -230,7 +259,7 @@ const PAGE_TITLES: Record<string, string> = {
   Assign_Device: 'Assign Device',
   Role_Permissions: 'Role Permissions',
   TemplateDashboardPage: 'Template Dashboard',
-  'my-subscriptions': 'My Subscriptions',
+  my_subscriptions: 'My Subscriptions',
   Settings: 'Settings',
   Profile: 'Profile'
 }
@@ -239,10 +268,13 @@ type OpenMenu = 'profile' | 'notifications' | null
 
 export default function HomeLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
-  const currentRoute = pathname || ''
+  const currentRoute = pathname || '/home/overview'
   const currentKey = currentRoute.split('/').pop() || 'overview'
-  const pageTitle = PAGE_TITLES[currentKey] || 'Dashboard'
-
+   const baseKey = getBaseMenuKey(currentRoute)
+  const pageTitle =
+    ROUTE_TITLES[currentRoute] ||
+    PAGE_TITLES[baseKey] ||
+    'Dashboard'
   // ========== AUTH STATE ==========
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
@@ -305,23 +337,61 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
     const fetchSubscriptionNotifications = async () => {
       try {
         setLoadingNotifications(true)
-        const res = await fetch('http://localhost:3000/api/subscriptions')
+        const res = await fetch('http://localhost:3000/api/subscriptions', {
+          credentials: 'include'
+        })
         const data = await res.json()
         
         if (data.subscriptions) {
+          const today = new Date()
+          today.setHours(0, 0, 0, 0)
+          
           const notifications = data.subscriptions
-            .filter(
-              (sub: any) => sub.paymentStatus === 'PENDING' || sub.paymentStatus === 'OVERDUE'
+            .map((sub: any) => {
+              // Parse end date (DD/MM/YYYY format)
+              let endDate: Date
+              if (sub.endDate.includes('/')) {
+                const [day, month, year] = sub.endDate.split('/')
+                endDate = new Date(parseInt(year), parseInt(month) - 1, parseInt(day))
+              } else {
+                endDate = new Date(sub.endDate)
+              }
+              
+              const daysRemaining = Math.ceil((endDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+              const isExpiringSoon = daysRemaining > 0 && daysRemaining <= 30
+              const isOverdue = daysRemaining < 0
+
+              return {
+                id: sub.id,
+                subscriptionNumber: sub.subscriptionNumber,
+                name: sub.name,
+                amount: sub.amount,
+                dueDate: sub.dueDate || sub.endDate,
+                endDate: sub.endDate,
+                paymentStatus: sub.paymentStatus,
+                type: sub.type,
+                daysRemaining,
+                isExpiringSoon,
+                isOverdue,
+                lastReminderSent: sub.lastReminderSent,
+                reminderCount: sub.reminderCount || 0
+              }
+            })
+            .filter((sub: any) => 
+              // Show if: payment pending/overdue OR expiring soon OR already expired
+              sub.paymentStatus === 'PENDING' || 
+              sub.paymentStatus === 'OVERDUE' ||
+              sub.isExpiringSoon ||
+              sub.isOverdue
             )
-            .map((sub: any) => ({
-              id: sub.id,
-              subscriptionNumber: sub.subscriptionNumber,
-              name: sub.name,
-              amount: sub.amount,
-              dueDate: sub.dueDate || sub.endDate,
-              paymentStatus: sub.paymentStatus,
-              type: sub.type
-            }))
+            .sort((a: any, b: any) => {
+              // Sort by urgency: overdue > expiring soon > pending
+              if (a.isOverdue && !b.isOverdue) return -1
+              if (!a.isOverdue && b.isOverdue) return 1
+              if (a.isExpiringSoon && !b.isExpiringSoon) return -1
+              if (!a.isExpiringSoon && b.isExpiringSoon) return 1
+              return a.daysRemaining - b.daysRemaining
+            })
           
           setSubscriptionNotifications(notifications)
         }
@@ -333,7 +403,7 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
     }
 
     fetchSubscriptionNotifications()
-    const interval = setInterval(fetchSubscriptionNotifications, 5 * 60 * 1000)
+    const interval = setInterval(fetchSubscriptionNotifications, 3 * 60 * 1000) // Refresh every 3 minutes
     return () => clearInterval(interval)
   }, [])
 
@@ -355,10 +425,20 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
       0%, 100% { opacity: 1; }
       50% { opacity: 0.5; }
     }
+    @keyframes ring {
+      0% { transform: rotate(0deg); }
+      10% { transform: rotate(15deg); }
+      20% { transform: rotate(-15deg); }
+      30% { transform: rotate(15deg); }
+      40% { transform: rotate(-15deg); }
+      50% { transform: rotate(0deg); }
+      100% { transform: rotate(0deg); }
+    }
     .animate-slideIn { animation: slideIn 0.3s ease-out; }
     .animate-fadeIn { animation: fadeIn 0.2s ease-out; }
     .animate-scaleIn { animation: scaleIn 0.2s ease-out; }
     .animate-pulse { animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+    .animate-ring { animation: ring 2s ease-in-out infinite; }
     .custom-scrollbar::-webkit-scrollbar { width: 6px; }
     .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
     .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
@@ -385,6 +465,9 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
     window.location.href = '/'
   }
 
+  // Calculate notification counts
+  const overdueCount = subscriptionNotifications.filter(n => n.isOverdue || n.paymentStatus === 'OVERDUE').length
+  const expiringSoonCount = subscriptionNotifications.filter(n => n.isExpiringSoon && !n.isOverdue).length
   const unreadCount = subscriptionNotifications.length
 
   // Get role badge color
@@ -447,7 +530,7 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
               <>
                 <Image src="/frinso-logo.svg" alt="Frinso" width={120} height={36} priority />
                 <button
-                  onClick={() => setSidebarOpen(false)}
+                  onClick={() => setSidebarOpen(!sidebarOpen)}
                   className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
                 >
                   <ChevronLeft size={20} className="text-gray-600" />
@@ -455,7 +538,7 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
               </>
             ) : (
               <button
-                onClick={() => setSidebarOpen(true)}
+                onClick={() => setSidebarOpen(!sidebarOpen)}
                 className="mx-auto p-2 rounded-lg hover:bg-gray-100 transition-colors"
               >
                 <Menu size={24} className="text-gray-600" />
@@ -469,12 +552,15 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
               const IconComponent = ICON_MAP[item.icon] || LayoutDashboard
               return (
                 <SidebarItem
-                  key={item.key}
+                 key={item.key}
+                href={item.href}
+                
                   icon={IconComponent}
                   label={item.label}
-                  href={item.href}
+                 
                   collapsed={!sidebarOpen}
-                  active={currentRoute === item.href}
+                  active={currentRoute.startsWith(item.href)}
+
                   setTooltip={setTooltip}
                 />
               )
@@ -532,7 +618,7 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
               </div>
               <div>
                 <h1 className="text-xl font-bold text-gray-800">{pageTitle}</h1>
-                <p className="text-xs text-gray-500">Manage your {pageTitle.toLowerCase()}</p>
+                <p className="text-xs text-gray-500">Manage your {pageTitle.toLowerCase()|| pageTitle.toUpperCase()}</p>
               </div>
             </div>
 
@@ -554,7 +640,10 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
                   onClick={() => setOpenMenu(openMenu === 'notifications' ? null : 'notifications')}
                   className="relative p-2.5 rounded-lg bg-gray-50 hover:bg-gray-100 transition-colors group"
                 >
-                  <Bell size={20} className={`${unreadCount > 0 ? 'text-red-600' : 'text-gray-600'} transition-colors`} />
+                  <Bell 
+                    size={20} 
+                    className={`${unreadCount > 0 ? 'text-red-600 animate-ring' : 'text-gray-600'} transition-colors`} 
+                  />
                   {unreadCount > 0 && (
                     <span className="absolute top-1.5 right-1.5 w-5 h-5 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center ring-2 ring-white animate-pulse">
                       {unreadCount > 9 ? '9+' : unreadCount}
@@ -563,30 +652,61 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
                 </button>
 
                 {openMenu === 'notifications' && (
-                  <div className="absolute right-0 mt-2 w-96 bg-white rounded-xl shadow-2xl border border-gray-200 z-50 animate-scaleIn max-h-[600px] overflow-hidden flex flex-col">
-                    <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 bg-gradient-to-r from-red-50 to-orange-50">
-                      <div>
-                        <h3 className="font-semibold text-gray-800">Payment Alerts</h3>
-                        <p className="text-xs text-gray-500 mt-0.5">{unreadCount} pending/overdue</p>
+                  <div className="absolute right-0 mt-2 w-[420px] bg-white rounded-xl shadow-2xl border border-gray-200 z-50 animate-scaleIn max-h-[650px] overflow-hidden flex flex-col">
+                    {/* Header with Stats */}
+                    <div className="px-4 py-3 border-b border-gray-200 bg-gradient-to-r from-red-50 via-orange-50 to-yellow-50">
+                      <div className="flex items-center justify-between mb-2">
+                        <div>
+                          <h3 className="font-bold text-gray-800 flex items-center gap-2">
+                            <BellRing className="text-red-600" size={18} />
+                            Subscription Alerts
+                          </h3>
+                          <p className="text-xs text-gray-600 mt-0.5">{unreadCount} notifications</p>
+                        </div>
+                        <button 
+                          onClick={() => setOpenMenu(null)} 
+                          className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
+                        >
+                          <X size={18} className="text-gray-500" />
+                        </button>
                       </div>
-                      <button onClick={() => setOpenMenu(null)} className="p-1 hover:bg-gray-100 rounded">
-                        <X size={16} className="text-gray-500" />
-                      </button>
+                      
+                      {/* Quick Stats */}
+                      {unreadCount > 0 && (
+                        <div className="flex gap-2 mt-2">
+                          {overdueCount > 0 && (
+                            <div className="flex-1 bg-red-100 px-2 py-1.5 rounded-lg">
+                              <p className="text-xs text-red-600 font-semibold">🚨 {overdueCount} Overdue</p>
+                            </div>
+                          )}
+                          {expiringSoonCount > 0 && (
+                            <div className="flex-1 bg-orange-100 px-2 py-1.5 rounded-lg">
+                              <p className="text-xs text-orange-600 font-semibold">⚠️ {expiringSoonCount} Expiring Soon</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                     
+                    {/* Notifications List */}
                     <div className="flex-1 overflow-y-auto custom-scrollbar">
                       {loadingNotifications ? (
-                        <div className="p-4 text-center">
-                          <div className="inline-block w-6 h-6 border-3 border-gray-300 border-t-blue-500 rounded-full animate-spin" />
+                        <div className="p-6 text-center">
+                          <div className="inline-block w-8 h-8 border-3 border-gray-300 border-t-blue-500 rounded-full animate-spin" />
+                          <p className="text-sm text-gray-500 mt-2">Loading notifications...</p>
                         </div>
                       ) : unreadCount === 0 ? (
-                        <div className="p-6 text-center">
-                          <p className="text-gray-600 font-medium">All payments are up to date</p>
+                        <div className="p-8 text-center">
+                          <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                            <Bell className="text-green-600" size={28} />
+                          </div>
+                          <p className="text-gray-800 font-semibold mb-1">All Clear! 🎉</p>
+                          <p className="text-sm text-gray-600">No pending notifications</p>
                         </div>
                       ) : (
                         <div className="space-y-2 p-3">
                           {subscriptionNotifications.map((notification) => (
-                            <SubscriptionNotificationItem
+                            <NotificationCard
                               key={notification.id}
                               notification={notification}
                               onClose={() => setOpenMenu(null)}
@@ -596,14 +716,16 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
                       )}
                     </div>
 
+                    {/* Footer */}
                     {unreadCount > 0 && (
                       <div className="border-t border-gray-200 px-4 py-3 bg-gray-50">
                         <Link
-                          href="/home/Subscription"
+                          href="/home/my_subscriptions"
                           onClick={() => setOpenMenu(null)}
-                          className="text-sm text-blue-600 hover:text-blue-700 font-medium"
+                          className="flex items-center justify-between text-sm text-blue-600 hover:text-blue-700 font-semibold transition-colors"
                         >
-                          View all subscriptions →
+                          <span>View all subscriptions</span>
+                          <span>→</span>
                         </Link>
                       </div>
                     )}
@@ -717,10 +839,25 @@ function SidebarItem({
   collapsed: boolean
   active: boolean
   setTooltip: (tooltip: { text: string; top: number; left: number } | null) => void
-}) {
+}){
+  const itemRef = useRef<HTMLAnchorElement>(null)
+
+  // ✅ AUTO SCROLL WHEN ACTIVE
+  useEffect(() => {
+    if (active && itemRef.current) {
+      itemRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      })
+    }
+   if (active && collapsed) {
+      document.dispatchEvent(new CustomEvent('open-sidebar'))
+    }
+  }, [active, collapsed])
   return (
     <Link
-      href={href}
+      ref={itemRef}
+  href={href}
       onMouseEnter={(e) => {
         if (!collapsed) return
         const rect = e.currentTarget.getBoundingClientRect()
@@ -769,33 +906,83 @@ function DropdownItem({ icon: Icon, label, onClick, danger = false }: {
   )
 }
 
-function SubscriptionNotificationItem({ notification, onClose }: { notification: SubscriptionNotification; onClose: () => void }) {
-  const isOverdue = notification.paymentStatus === 'OVERDUE'
+function NotificationCard({ notification, onClose }: { notification: SubscriptionNotification; onClose: () => void }) {
+  const isOverdue = notification.isOverdue || notification.paymentStatus === 'OVERDUE'
+  const isExpiringSoon = notification.isExpiringSoon && !isOverdue
+  
+  // Determine urgency level
+  let urgencyColor = 'blue'
+  let urgencyIcon = '📧'
+  let urgencyText = 'Pending'
+  
+  if (isOverdue) {
+    urgencyColor = 'red'
+    urgencyIcon = '🚨'
+    urgencyText = 'OVERDUE'
+  } else if (notification.daysRemaining !== undefined && notification.daysRemaining <= 7) {
+    urgencyColor = 'red'
+    urgencyIcon = '⚠️'
+    urgencyText = `${notification.daysRemaining}d left`
+  } else if (isExpiringSoon) {
+    urgencyColor = 'orange'
+    urgencyIcon = '⏰'
+    urgencyText = `${notification.daysRemaining}d left`
+  }
   
   return (
     <Link
-      href="/home/Subscription"
+      href="/home/my_subscriptions"
       onClick={onClose}
-      className={`block p-3 rounded-lg border-2 ${isOverdue ? 'bg-red-50 border-red-200' : 'bg-yellow-50 border-yellow-200'} hover:shadow-md transition-all cursor-pointer`}
+      className={`block p-3 rounded-xl border-2 transition-all cursor-pointer hover:shadow-lg
+        ${urgencyColor === 'red' ? 'bg-red-50 border-red-200 hover:border-red-300' : 
+          urgencyColor === 'orange' ? 'bg-orange-50 border-orange-200 hover:border-orange-300' : 
+          'bg-blue-50 border-blue-200 hover:border-blue-300'}`}
     >
       <div className="flex items-start gap-3">
-        <span className="text-lg flex-shrink-0">{isOverdue ? '⚠️' : '⏰'}</span>
+        <span className="text-2xl flex-shrink-0 mt-0.5">{urgencyIcon}</span>
         <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-2 mb-1">
-            <div>
-              <p className="font-semibold text-gray-800 text-sm">{notification.name}</p>
-              <p className="text-xs text-gray-600">{notification.subscriptionNumber}</p>
+          {/* Header */}
+          <div className="flex items-start justify-between gap-2 mb-2">
+            <div className="flex-1">
+              <p className="font-bold text-gray-900 text-sm leading-tight">{notification.name}</p>
+              <p className="text-xs text-gray-600 mt-0.5">{notification.subscriptionNumber}</p>
             </div>
-            <span className={`text-xs font-bold px-2 py-1 rounded-full flex-shrink-0 ${isOverdue ? 'bg-red-200 text-red-800' : 'bg-yellow-200 text-yellow-800'}`}>
-              {notification.paymentStatus}
+            <span className={`text-xs font-bold px-2 py-1 rounded-full flex-shrink-0
+              ${urgencyColor === 'red' ? 'bg-red-200 text-red-900' : 
+                urgencyColor === 'orange' ? 'bg-orange-200 text-orange-900' : 
+                'bg-blue-200 text-blue-900'}`}>
+              {urgencyText}
             </span>
           </div>
-          <div className="flex items-center justify-between mt-2">
-            <div className="text-xs text-gray-600">
-              <p>Amount: <span className="font-semibold text-gray-800">₹{notification.amount.toLocaleString('en-IN')}</span></p>
-              <p>Due: <span className="font-semibold">{new Date(notification.dueDate).toLocaleDateString('en-IN')}</span></p>
+
+          {/* Details Grid */}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="bg-white/50 px-2 py-1.5 rounded-lg">
+              <p className="text-gray-600">Amount</p>
+              <p className="font-bold text-gray-900">₹{notification.amount.toLocaleString('en-IN')}</p>
             </div>
-            <span className="text-xs font-medium px-2 py-1 bg-blue-100 text-blue-700 rounded">
+            <div className="bg-white/50 px-2 py-1.5 rounded-lg">
+              <p className="text-gray-600">Expires</p>
+              <p className="font-bold text-gray-900">
+                {new Date(notification.endDate.split('/').reverse().join('-')).toLocaleDateString('en-IN', { 
+                  day: '2-digit', 
+                  month: 'short' 
+                })}
+              </p>
+            </div>
+          </div>
+
+          {/* Reminder Info */}
+          {notification.reminderCount !== undefined && notification.reminderCount > 0 && (
+            <div className="mt-2 flex items-center gap-1.5 text-xs text-gray-600">
+              <Mail size={12} />
+              <span>{notification.reminderCount} reminder{notification.reminderCount > 1 ? 's' : ''} sent</span>
+            </div>
+          )}
+
+          {/* Type Badge */}
+          <div className="mt-2">
+            <span className="inline-block text-xs font-semibold px-2 py-0.5 bg-white/70 text-gray-700 rounded">
               {notification.type}
             </span>
           </div>

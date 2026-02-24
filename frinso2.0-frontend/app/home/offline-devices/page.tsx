@@ -73,12 +73,13 @@ export default function OfflineDevicesPage() {
 
     try {
       // 🔥 Send userId and userRole to backend for RBAC filtering
-      const url = new URL('http://localhost:3000/api/devices/offline-devices')
+      const url = new URL('http://localhost:3000/api/devices/offline-devices',)
       url.searchParams.append('userId', currentUser.id.toString())
       url.searchParams.append('userRole', currentUser.role)
 
       const res = await fetch(url.toString(), {
-        cache: 'no-store'
+        cache: 'no-store',
+         credentials: 'include',
       })
       const data = await res.json()
       

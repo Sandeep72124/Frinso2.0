@@ -89,7 +89,7 @@ export default function TagsPage() {
   const fetchTags = async () => {
     try {
       setLoading(true);
-      const response = await fetch("http://localhost:3000/api/tags");
+      const response = await fetch("http://localhost:3000/api/tags",{credentials: 'include'});
       const data = await response.json();
       setTags(data);
       setFilteredTags(data);
@@ -139,6 +139,7 @@ export default function TagsPage() {
     try {
       const response = await fetch(`http://localhost:3000/api/tags/${deleteConfirm.tagId}`, {
         method: "DELETE",
+        credentials: 'include'
       });
 
       if (response.ok) {
@@ -172,6 +173,7 @@ export default function TagsPage() {
 
       const response = await fetch(url, {
         method,
+        credentials: 'include',
         headers: {
           "Content-Type": "application/json",
         },

@@ -2,24 +2,28 @@
 
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { FiArrowLeft, FiCopy, FiCheckCircle, FiCode, FiDownload, FiAlertCircle } from "react-icons/fi";
+import { FiArrowLeft, FiCopy, FiCheckCircle, FiCode, FiDownload, FiAlertCircle, FiBox } from "react-icons/fi";
 
-interface TemplateSensor {
+interface SolutionParameter {
+  id?: number;
+  name: string;
+  unit: string;
+  scaling: number;
+  sensorAlias?: string;
+}
+
+interface Solution {
   id: number;
-  templateId: number;
-  tagName: string;
-  tag?: {
-    tagName: string;
-    unit: string;
-    scalingFactor: number;
-    sensorAlias: string;
-  };
+  key: string;
+  name: string;
+  parameters: SolutionParameter[];
 }
 
 interface Template {
   id: number;
   name: string;
-  sensors: TemplateSensor[];
+  solutionKey?: string;
+  solution: Solution;
 }
 
 interface ToastState {
@@ -36,7 +40,7 @@ export default function TemplateFormatPage() {
   const [template, setTemplate] = useState<Template | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
-  
+
   const [toast, setToast] = useState<ToastState>({
     show: false,
     message: '',
@@ -59,12 +63,14 @@ export default function TemplateFormatPage() {
   const fetchTemplateFormat = async () => {
     try {
       setLoading(true);
-      const response = await fetch(`http://localhost:3000/api/templates/${templateId}`);
-      
+      const response = await fetch(`http://localhost:3000/api/templates/${templateId}`, {
+        credentials: 'include'
+      });
+
       if (!response.ok) {
         throw new Error('Failed to fetch template');
       }
-      
+
       const data = await response.json();
       setTemplate(data);
     } catch (error) {
@@ -75,35 +81,43 @@ export default function TemplateFormatPage() {
     }
   };
 
-  // Generate JSON format based on sensors
+  // Generate JSON format based on solution parameters (NOT sensors)
   const generateJsonFormat = () => {
-    if (!template || !template.sensors || template.sensors.length === 0) {
+    if (!template || !template.solution || !template.solution.parameters || template.solution.parameters.length === 0) {
       return {};
     }
 
     const intVal: Record<string, string> = {};
-    
-    template.sensors.forEach((sensor) => {
-      const tagName = sensor.tag?.tagName || sensor.tagName;
+
+    template.solution.parameters.forEach((param) => {
+      const paramName = param.name;
       // Set default value based on common patterns
-      if (tagName.toLowerCase().includes('error')) {
-        intVal[tagName] = "ERROR";
-      } else if (tagName.toLowerCase().includes('relay') || tagName.toLowerCase().includes('status')) {
-        intVal[tagName] = "off";
-      } else if (tagName.toLowerCase().includes('level') || tagName.toLowerCase().includes('percentage')) {
-        intVal[tagName] = "0";
-      } else if (tagName.toLowerCase().includes('temperature') || tagName.toLowerCase().includes('temp')) {
-        intVal[tagName] = "0.00";
-      } else if (tagName.toLowerCase().includes('voltage')) {
-        intVal[tagName] = "00.0";
-      } else if (tagName.toLowerCase().includes('current')) {
-        intVal[tagName] = "00.0";
-      } else if (tagName.toLowerCase().includes('power')) {
-        intVal[tagName] = "0";
-      } else if (tagName.toLowerCase().includes('flow')) {
-        intVal[tagName] = "0.00";
+      if (paramName.toLowerCase().includes('error')) {
+        intVal[paramName] = "ERROR";
+      } else if (paramName.toLowerCase().includes('relay') || paramName.toLowerCase().includes('status')) {
+        intVal[paramName] = "off";
+      } else if (paramName.toLowerCase().includes('level') || paramName.toLowerCase().includes('percentage')) {
+        intVal[paramName] = "0";
+      } else if (paramName.toLowerCase().includes('temperature') || paramName.toLowerCase().includes('temp')) {
+        intVal[paramName] = "0.00";
+      } else if (paramName.toLowerCase().includes('voltage')) {
+        intVal[paramName] = "00.0";
+      } else if (paramName.toLowerCase().includes('current')) {
+        intVal[paramName] = "00.0";
+      } else if (paramName.toLowerCase().includes('power')) {
+        intVal[paramName] = "0";
+      } else if (paramName.toLowerCase().includes('flow')) {
+        intVal[paramName] = "0.00";
+      } else if (paramName.toLowerCase().includes('totalizer') || paramName.toLowerCase().includes('total')) {
+        intVal[paramName] = "0";
+      } else if (paramName.toLowerCase().includes('ph')) {
+        intVal[paramName] = "7.00";
+      } else if (paramName.toLowerCase().includes('tds') || paramName.toLowerCase().includes('conductivity')) {
+        intVal[paramName] = "0";
+      } else if (paramName.toLowerCase().includes('pressure')) {
+        intVal[paramName] = "0.00";
       } else {
-        intVal[tagName] = "0.00";
+        intVal[paramName] = "0.00";
       }
     });
 
@@ -122,7 +136,7 @@ export default function TemplateFormatPage() {
   const handleCopy = () => {
     navigator.clipboard.writeText(jsonString);
     setCopied(true);
-    showToast("JSON format copied to clipboard!", "success");
+    showToast("📋 JSON format copied to clipboard!", "success");
     setTimeout(() => setCopied(false), 2000);
   };
 
@@ -134,7 +148,21 @@ export default function TemplateFormatPage() {
     a.download = `${template?.name || 'template'}_format.json`;
     a.click();
     window.URL.revokeObjectURL(url);
-    showToast("JSON format downloaded!", "success");
+    showToast("📥 JSON format downloaded!", "success");
+  };
+
+  // Get solution badge color
+  const getSolutionBadgeColor = (key: string) => {
+    switch (key?.toLowerCase()) {
+      case "water":
+        return "bg-blue-100 text-blue-700 border-blue-300";
+      case "effluent":
+        return "bg-amber-100 text-amber-700 border-amber-300";
+      case "energy":
+        return "bg-green-100 text-green-700 border-green-300";
+      default:
+        return "bg-gray-100 text-gray-700 border-gray-300";
+    }
   };
 
   if (loading) {
@@ -166,6 +194,8 @@ export default function TemplateFormatPage() {
     );
   }
 
+  const parameters = template.solution?.parameters || [];
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 p-8">
       <div className="max-w-5xl mx-auto">
@@ -181,7 +211,17 @@ export default function TemplateFormatPage() {
           <div className="flex items-center justify-between flex-wrap gap-4">
             <div>
               <h1 className="text-4xl font-bold text-gray-800 mb-2">Template Data Format</h1>
-              <p className="text-gray-600">Template: <span className="font-semibold text-gray-800">{template.name}</span></p>
+              <div className="flex items-center gap-3 flex-wrap">
+                <p className="text-gray-600">
+                  Template: <span className="font-semibold text-gray-800">{template.name}</span>
+                </p>
+                {template.solution && (
+                  <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-sm font-medium border ${getSolutionBadgeColor(template.solution.key || template.solutionKey || '')}`}>
+                    <FiBox size={14} />
+                    {template.solution.name}
+                  </span>
+                )}
+              </div>
             </div>
             <div className="flex gap-3">
               <button
@@ -202,22 +242,29 @@ export default function TemplateFormatPage() {
           </div>
         </div>
 
-        {/* Sensor List Card */}
+        {/* Solution Parameters Card - Updated from Sensors */}
         <div className="bg-white rounded-xl shadow-lg p-6 mb-6 border border-gray-200">
           <h2 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
-            <FiCode className="text-blue-600" />
-            Selected Sensors ({template.sensors.length})
+            <FiBox className="text-blue-600" />
+            Solution Parameters ({parameters.length})
           </h2>
-          <div className="flex flex-wrap gap-2">
-            {template.sensors.map((sensor, index) => (
-              <div
-                key={index}
-                className="px-4 py-2 bg-gradient-to-r from-blue-50 to-indigo-50 border-2 border-blue-200 rounded-lg text-sm font-medium text-blue-700"
-              >
-                {sensor.tag?.tagName || sensor.tagName}
-              </div>
-            ))}
-          </div>
+          {parameters.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {parameters.map((param, index) => (
+                <div
+                  key={index}
+                  className="px-4 py-2 bg-gradient-to-r from-blue-50 to-indigo-50 border-2 border-blue-200 rounded-lg text-sm font-medium text-blue-700"
+                >
+                  {param.name}
+                  {param.unit && (
+                    <span className="ml-1 text-blue-500">({param.unit})</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-gray-500">No parameters configured for this solution</p>
+          )}
         </div>
 
         {/* JSON Format Display */}
@@ -233,12 +280,12 @@ export default function TemplateFormatPage() {
               </span>
             </div>
           </div>
-          
+
           <div className="relative">
             <pre className="p-6 bg-gray-900 text-green-400 font-mono text-sm overflow-x-auto max-h-[600px] overflow-y-auto">
               <code>{jsonString}</code>
             </pre>
-            
+
             {/* Copy button overlay */}
             <button
               onClick={handleCopy}
@@ -280,40 +327,54 @@ export default function TemplateFormatPage() {
           </ul>
         </div>
 
-        {/* Sensor Details Table */}
+        {/* Parameter Details Table - Updated from Sensor Details */}
         <div className="mt-6 bg-white rounded-xl shadow-lg overflow-hidden border border-gray-200">
           <div className="px-6 py-4 bg-gradient-to-r from-gray-50 to-gray-100 border-b-2 border-gray-200">
-            <h2 className="text-xl font-bold text-gray-800">Sensor Details</h2>
+            <h2 className="text-xl font-bold text-gray-800">Parameter Details</h2>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead className="bg-gradient-to-r from-gray-50 to-gray-100 border-b-2 border-gray-200">
                 <tr>
                   <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase">S.NO</th>
-                  <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase">Tag Name</th>
+                  <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase">Parameter Name</th>
                   <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase">Sensor Alias</th>
                   <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase">Unit</th>
                   <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase">Scaling Factor</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
-                {template.sensors.map((sensor, index) => (
-                  <tr key={index} className="hover:bg-blue-50 transition-colors">
-                    <td className="px-6 py-4 text-sm text-gray-700 font-medium">{index + 1}</td>
-                    <td className="px-6 py-4 text-sm text-gray-800 font-medium">
-                      {sensor.tag?.tagName || sensor.tagName}
-                    </td>
-                    <td className="px-6 py-4 text-sm text-gray-700">
-                      {sensor.tag?.sensorAlias || '-'}
-                    </td>
-                    <td className="px-6 py-4 text-sm text-gray-700">
-                      {sensor.tag?.unit || '-'}
-                    </td>
-                    <td className="px-6 py-4 text-sm text-gray-700">
-                      {sensor.tag?.scalingFactor || '-'}
+                {parameters.length > 0 ? (
+                  parameters.map((param, index) => (
+                    <tr key={index} className="hover:bg-blue-50 transition-colors">
+                      <td className="px-6 py-4 text-sm text-gray-700 font-medium">{index + 1}</td>
+                      <td className="px-6 py-4 text-sm text-gray-800 font-medium">
+                        {param.name}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-700">
+                        {param.sensorAlias || '-'}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-700">
+                        {param.unit || '-'}
+                      </td>
+                      <td className="px-6 py-4 text-sm text-gray-700">
+                        {param.scaling !== undefined ? param.scaling : '-'}
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-12 text-center text-gray-500">
+                      <div className="flex flex-col items-center justify-center">
+                        <FiBox className="w-12 h-12 text-gray-300 mb-3" />
+                        <p className="text-lg font-medium">No parameters found</p>
+                        <p className="text-sm text-gray-400 mt-1">
+                          This solution has no parameters configured
+                        </p>
+                      </div>
                     </td>
                   </tr>
-                ))}
+                )}
               </tbody>
             </table>
           </div>

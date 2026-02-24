@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
 
     for (const user of adminUsers) {
       const match = await bcrypt.compare(password, user.password)
-
+ console.log('Password match result:', match);
       if (match) {
         const token = jwt.sign(
           { 

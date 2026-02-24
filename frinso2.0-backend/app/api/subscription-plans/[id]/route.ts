@@ -65,6 +65,7 @@ export async function GET(
           id: plan.id,
           name: plan.name,
           description: planDetails.description,
+          planCategory: planDetails.planCategory || 'DASHBOARD',
           planType: planDetails.planType,
           duration: plan.duration,
           entityId: planDetails.entityId,
@@ -123,6 +124,7 @@ export async function PUT(
     const {
       name,
       description,
+      planCategory,
       planType,
       duration,
       entityId,
@@ -161,14 +163,15 @@ export async function PUT(
 
     if (name) updateData.name = name
     if (duration) updateData.duration = parseInt(duration)
-    if (totalPrice) updateData.price = parseFloat(totalPrice)
-    if (features !== undefined) updateData.features = features
+    if (totalPrice !== undefined) updateData.price = parseFloat(totalPrice)
+    if (features !== undefined) updateData.features = typeof features === 'string' ? features : JSON.stringify(features)
     if (isActive !== undefined) updateData.isActive = isActive
 
     // Update description with plan details
-    if (description !== undefined || planType !== undefined) {
+    if (description !== undefined || planType !== undefined || planCategory !== undefined) {
       const planDetails = {
         description: description || '',
+        planCategory: planCategory || 'DASHBOARD',
         planType: planType || 'ORGANIZATION',
         entityId: entityId ? parseInt(entityId) : null,
         entityName: entityName || '',

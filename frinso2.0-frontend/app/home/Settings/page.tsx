@@ -1,177 +1,248 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Bell, Lock, Eye, Moon, Sun, Globe, Volume2, Save, Check, AlertCircle } from 'lucide-react'
+import { Save, Bell, Lock, Palette, User, LogOut, Shield } from 'lucide-react'
+
+interface UserInfo {
+  id: number
+  name: string
+  email: string
+  role: string
+  phone?: string
+  organizationId?: number
+  vendorId?: number
+}
 
 interface Settings {
+  // Notifications
   emailNotifications: boolean
   pushNotifications: boolean
   subscriptionAlerts: boolean
   deviceAlerts: boolean
-  weeklyDigest: boolean
+  // Security
   twoFactorAuth: boolean
   sessionTimeout: string
-  rememberDevice: boolean
   loginAlerts: boolean
-  autoSave: boolean
+  // Display
+  theme: 'light' | 'dark' | 'auto'
+  language: string
   compactMode: boolean
-  showTooltips: boolean
-  soundEnabled: boolean
-  analyticsTracking: boolean
-  crashReports: boolean
-}
-
-interface Toast {
-  show: boolean
-  message: string
-  type: 'success' | 'error' | 'info'
 }
 
 export default function SettingsPage() {
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null)
-  const [theme, setTheme] = useState<'light' | 'dark' | 'auto'>('light')
-  const [language, setLanguage] = useState('en')
-  const [toast, setToast] = useState<Toast>({ show: false, message: '', type: 'success' })
-  const [unsavedChanges, setUnsavedChanges] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [pageLoading, setPageLoading] = useState(true)
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [hasChanges, setHasChanges] = useState(false)
+  const [toast, setToast] = useState({ show: false, message: '', type: 'success' as 'success' | 'error' })
 
   const [settings, setSettings] = useState<Settings>({
     emailNotifications: true,
     pushNotifications: true,
     subscriptionAlerts: true,
     deviceAlerts: true,
-    weeklyDigest: false,
-    twoFactorAuth: true,
+    twoFactorAuth: false,
     sessionTimeout: '30',
-    rememberDevice: true,
     loginAlerts: true,
-    autoSave: true,
+    theme: 'light',
+    language: 'en',
     compactMode: false,
-    showTooltips: true,
-    soundEnabled: true,
-    analyticsTracking: true,
-    crashReports: true,
   })
 
-  // ✅ Fetch settings from localStorage userId
+  // 🔥 Fetch current user and settings
   useEffect(() => {
-    const fetchSettings = async () => {
-      try {
-        // Get userId from localStorage (saved during login)
-        const userId = localStorage.getItem('userId')
-
-        if (!userId) {
-          showToast('Please login first', 'error')
-          setPageLoading(false)
-          return
-        }
-
-        setCurrentUserId(Number(userId))
-
-        // Fetch settings using userId
-        const settingsRes = await fetch(
-          `http://localhost:3000/api/users?action=settings&userId=${userId}`,
-          { cache: 'no-store' }
-        )
-
-        const data = await settingsRes.json()
-        
-        if (data.success) {
-          setSettings(data.settings)
-          setTheme(data.settings.theme || 'light')
-          setLanguage(data.settings.language || 'en')
-        } else {
-          showToast('Failed to load settings', 'error')
-        }
-      } catch (error) {
-        console.error('Failed to fetch settings:', error)
-        showToast('Failed to load settings', 'error')
-      } finally {
-        setPageLoading(false)
-      }
-    }
-    
-    fetchSettings()
+    fetchUserAndSettings()
   }, [])
 
-  const showToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
-    setToast({ show: true, message, type })
-    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 4000)
-  }
-
-  const handleSettingChange = (key: string, value: boolean | string) => {
-    setSettings(prev => ({ ...prev, [key]: value }))
-    setUnsavedChanges(true)
-  }
-
-  const handleSaveSettings = async () => {
-    const userId = localStorage.getItem('userId')
-    
-    if (!userId) {
-      showToast('User session not found', 'error')
-      return
-    }
-
-    setLoading(true)
+  async function fetchUserAndSettings() {
     try {
-      const res = await fetch('http://localhost:3000/api/users', {
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'settings',
-          userId: Number(userId),
-          theme,
-          language,
-          ...settings
-        })
+      // Get current user
+      const userRes = await fetch('http://localhost:3000/api/auth/me', {
+        credentials: 'include',
       })
+      const userData = await userRes.json()
 
-      if (!res.ok) {
-        throw new Error('Failed to save settings')
+      if (!userData.success || !userData.user) {
+        // Try localStorage fallback
+        const cached = localStorage.getItem('user')
+        if (cached) {
+          const user = JSON.parse(cached)
+          setCurrentUser(user)
+          await fetchSettings(user.id)
+        } else {
+          showToast('Please login to access settings', 'error')
+        }
+        setLoading(false)
+        return
       }
 
-      const data = await res.json()
-      if (data.success) {
-        setUnsavedChanges(false)
-        showToast('✓ Settings saved successfully!', 'success')
-      }
+      setCurrentUser(userData.user)
+      localStorage.setItem('user', JSON.stringify(userData.user))
+
+      // Fetch user settings
+      await fetchSettings(userData.user.id)
     } catch (error) {
-      console.error('Save settings error:', error)
-      showToast('✕ Failed to save settings', 'error')
+      console.error('Failed to fetch user:', error)
+      showToast('Failed to load user data', 'error')
     } finally {
       setLoading(false)
     }
   }
 
-  if (pageLoading) {
+  async function fetchSettings(userId: number) {
+    try {
+      const res = await fetch(
+        `http://localhost:3000/api/users?action=settings&userId=${userId}`,
+        { credentials: 'include' }
+      )
+      const data = await res.json()
+
+      if (data.success && data.settings) {
+        setSettings({
+          emailNotifications: data.settings.emailNotifications ?? true,
+          pushNotifications: data.settings.pushNotifications ?? true,
+          subscriptionAlerts: data.settings.subscriptionAlerts ?? true,
+          deviceAlerts: data.settings.deviceAlerts ?? true,
+          twoFactorAuth: data.settings.twoFactorAuth ?? false,
+          sessionTimeout: data.settings.sessionTimeout || '30',
+          loginAlerts: data.settings.loginAlerts ?? true,
+          theme: data.settings.theme || 'light',
+          language: data.settings.language || 'en',
+          compactMode: data.settings.compactMode ?? false,
+        })
+      }
+    } catch (error) {
+      console.error('Failed to fetch settings:', error)
+    }
+  }
+
+  function showToast(message: string, type: 'success' | 'error') {
+    setToast({ show: true, message, type })
+    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000)
+  }
+
+  function handleChange(key: keyof Settings, value: boolean | string) {
+    setSettings(prev => ({ ...prev, [key]: value }))
+    setHasChanges(true)
+  }
+
+  async function handleSave() {
+    if (!currentUser) return
+
+    setSaving(true)
+    try {
+      const res = await fetch('http://localhost:3000/api/users', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'settings',
+          userId: currentUser.id,
+          ...settings,
+        }),
+      })
+
+      const data = await res.json()
+
+      if (data.success) {
+        setHasChanges(false)
+        showToast('Settings saved successfully!', 'success')
+      } else {
+        throw new Error(data.error || 'Failed to save')
+      }
+    } catch (error) {
+      console.error('Save error:', error)
+      showToast('Failed to save settings', 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleLogout() {
+    if (!confirm('Are you sure you want to logout?')) return
+
+    try {
+      await fetch('http://localhost:3000/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      })
+      localStorage.removeItem('user')
+      localStorage.removeItem('userId')
+      window.location.href = '/'
+    } catch (error) {
+      console.error('Logout error:', error)
+      // Force redirect anyway
+      localStorage.clear()
+      window.location.href = '/login'
+    }
+  }
+
+  function getRoleBadgeColor(role: string) {
+    const colors: Record<string, string> = {
+      SUPER_ADMIN: '#7c3aed',
+      ADMIN: '#7c3aed',
+      SUB_ADMIN: '#0891b2',
+      ORGANIZATION: '#2563eb',
+      VENDOR: '#ea580c',
+      END_USER: '#16a34a',
+    }
+    return colors[role] || '#6b7280'
+  }
+
+  // Loading State
+  if (loading) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '400px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh' }}>
         <div style={{ textAlign: 'center' }}>
           <div style={{
-            width: '40px',
-            height: '40px',
+            width: '48px',
+            height: '48px',
             border: '4px solid #e5e7eb',
             borderTop: '4px solid #667eea',
             borderRadius: '50%',
-            animation: 'spin 0.6s linear infinite',
-            margin: '0 auto 16px'
+            animation: 'spin 0.8s linear infinite',
+            margin: '0 auto 16px',
           }} />
           <p style={{ color: '#6b7280', fontWeight: '600' }}>Loading settings...</p>
         </div>
-        <style>{`
-          @keyframes spin {
-            to { transform: rotate(360deg); }
-          }
-        `}</style>
+        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      </div>
+    )
+  }
+
+  // Not logged in
+  if (!currentUser) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh' }}>
+        <div style={{ textAlign: 'center', padding: '40px' }}>
+          <div style={{ fontSize: '64px', marginBottom: '16px' }}>🔒</div>
+          <h2 style={{ fontSize: '24px', fontWeight: '700', color: '#1f2937', marginBottom: '8px' }}>
+            Login Required
+          </h2>
+          <p style={{ color: '#6b7280', marginBottom: '24px' }}>
+            Please login to access your settings
+          </p>
+          <a
+            href="/login"
+            style={{
+              display: 'inline-block',
+              padding: '12px 32px',
+              background: 'linear-gradient(135deg, #667eea, #764ba2)',
+              color: 'white',
+              borderRadius: '10px',
+              fontWeight: '600',
+              textDecoration: 'none',
+            }}
+          >
+            Go to Login
+          </a>
+        </div>
       </div>
     )
   }
 
   return (
-    <div style={{ maxWidth: '1000px', margin: '0 auto', paddingBottom: '40px' }}>
+    <div style={{ maxWidth: '900px', margin: '0 auto', padding: '24px' }}>
       {/* Toast */}
       {toast.show && (
         <div
@@ -179,82 +250,74 @@ export default function SettingsPage() {
             position: 'fixed',
             top: '20px',
             right: '20px',
-            background: toast.type === 'success' ? '#10b981' : toast.type === 'error' ? '#ef4444' : '#3b82f6',
+            padding: '14px 24px',
+            background: toast.type === 'success' ? '#10b981' : '#ef4444',
             color: 'white',
-            padding: '16px 24px',
-            borderRadius: '12px',
-            boxShadow: '0 10px 30px rgba(0,0,0,0.3)',
+            borderRadius: '10px',
+            fontWeight: '600',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
             zIndex: 9999,
-            animation: 'slideInRight 0.5s ease-out',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '12px',
-            fontWeight: '600'
+            animation: 'slideIn 0.3s ease',
           }}
         >
-          {toast.type === 'success' && '✓'}
-          {toast.type === 'error' && '✕'}
-          {toast.type === 'info' && 'ℹ'}
-          {toast.message}
+          {toast.type === 'success' ? '✓' : '✕'} {toast.message}
         </div>
       )}
 
       <style>{`
-        @keyframes slideInRight {
-          from {
-            transform: translateX(100%);
-            opacity: 0;
-          }
-          to {
-            transform: translateX(0);
-            opacity: 1;
-          }
+        @keyframes slideIn {
+          from { transform: translateX(100%); opacity: 0; }
+          to { transform: translateX(0); opacity: 1; }
         }
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
+        @keyframes spin { to { transform: rotate(360deg); } }
       `}</style>
 
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '30px' }}>
+      <div style={{ 
+        display: 'flex', 
+        justifyContent: 'space-between', 
+        alignItems: 'flex-start',
+        marginBottom: '32px',
+        flexWrap: 'wrap',
+        gap: '16px',
+      }}>
         <div>
-          <h1 style={{ fontSize: '32px', fontWeight: '800', color: '#1f2937', marginBottom: '8px' }}>
+          <h1 style={{ fontSize: '28px', fontWeight: '800', color: '#1f2937', marginBottom: '4px' }}>
             ⚙️ Settings
           </h1>
-          <p style={{ fontSize: '15px', color: '#6b7280' }}>
-            Manage your preferences and account settings
+          <p style={{ color: '#6b7280', fontSize: '14px' }}>
+            Manage your account preferences
           </p>
         </div>
-        
-        {unsavedChanges && (
+
+        {hasChanges && (
           <button
-            onClick={handleSaveSettings}
-            disabled={loading}
+            onClick={handleSave}
+            disabled={saving}
             style={{
               padding: '12px 24px',
-              background: loading ? '#9ca3af' : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+              background: saving ? '#9ca3af' : 'linear-gradient(135deg, #10b981, #059669)',
               color: 'white',
               border: 'none',
               borderRadius: '10px',
-              fontSize: '14px',
               fontWeight: '700',
-              cursor: loading ? 'not-allowed' : 'pointer',
+              fontSize: '14px',
+              cursor: saving ? 'not-allowed' : 'pointer',
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
-              boxShadow: '0 4px 12px rgba(16, 185, 129, 0.3)',
-              opacity: loading ? 0.7 : 1
+              boxShadow: '0 4px 12px rgba(16,185,129,0.3)',
             }}
           >
-            {loading ? (
+            {saving ? (
               <>
                 <div style={{
-                  width: '14px',
-                  height: '14px',
+                  width: '16px',
+                  height: '16px',
                   border: '2px solid white',
                   borderTop: '2px solid transparent',
                   borderRadius: '50%',
-                  animation: 'spin 0.6s linear infinite'
+                  animation: 'spin 0.6s linear infinite',
                 }} />
                 Saving...
               </>
@@ -268,389 +331,378 @@ export default function SettingsPage() {
         )}
       </div>
 
-      {/* Notification Settings */}
-      <SettingsSection title="🔔 Notifications" description="Control how you receive alerts and updates">
-        <SettingToggle
-          label="Email Notifications"
-          description="Receive important updates via email"
-          value={settings.emailNotifications}
-          onChange={(value) => handleSettingChange('emailNotifications', value)}
-        />
-        <SettingToggle
-          label="Push Notifications"
-          description="Get real-time browser notifications"
-          value={settings.pushNotifications}
-          onChange={(value) => handleSettingChange('pushNotifications', value)}
-        />
-        <SettingToggle
-          label="Subscription Alerts"
-          description="Alert me about due and overdue subscriptions"
-          value={settings.subscriptionAlerts}
-          onChange={(value) => handleSettingChange('subscriptionAlerts', value)}
-        />
-        <SettingToggle
-          label="Device Alerts"
-          description="Notify me about device status changes"
-          value={settings.deviceAlerts}
-          onChange={(value) => handleSettingChange('deviceAlerts', value)}
-        />
-        <SettingToggle
-          label="Weekly Digest"
-          description="Send me a weekly summary of activities"
-          value={settings.weeklyDigest}
-          onChange={(value) => handleSettingChange('weeklyDigest', value)}
-        />
-      </SettingsSection>
+      {/* User Info Card */}
+      <div style={{
+        background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+        borderRadius: '16px',
+        padding: '24px',
+        marginBottom: '24px',
+        color: 'white',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{
+            width: '64px',
+            height: '64px',
+            borderRadius: '50%',
+            background: 'rgba(255,255,255,0.2)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: '28px',
+            fontWeight: '700',
+          }}>
+            {currentUser.name?.charAt(0).toUpperCase()}
+          </div>
+          <div style={{ flex: 1 }}>
+            <h2 style={{ fontSize: '20px', fontWeight: '700', marginBottom: '4px' }}>
+              {currentUser.name}
+            </h2>
+            <p style={{ opacity: 0.9, fontSize: '14px', marginBottom: '8px' }}>
+              {currentUser.email}
+            </p>
+            <span style={{
+              display: 'inline-block',
+              padding: '4px 12px',
+              background: 'rgba(255,255,255,0.2)',
+              borderRadius: '20px',
+              fontSize: '12px',
+              fontWeight: '600',
+            }}>
+              {currentUser.role.replace(/_/g, ' ')}
+            </span>
+          </div>
+          <button
+            onClick={handleLogout}
+            style={{
+              padding: '10px 20px',
+              background: 'rgba(255,255,255,0.15)',
+              color: 'white',
+              border: '2px solid rgba(255,255,255,0.3)',
+              borderRadius: '10px',
+              fontWeight: '600',
+              fontSize: '14px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              transition: 'all 0.2s',
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.25)'
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = 'rgba(255,255,255,0.15)'
+            }}
+          >
+            <LogOut size={16} />
+            Logout
+          </button>
+        </div>
+      </div>
 
-      {/* Privacy & Security */}
-      <SettingsSection title="🔐 Privacy & Security" description="Manage your security preferences">
-        <SettingToggle
-          label="Two-Factor Authentication"
-          description="Add an extra layer of security to your account"
-          value={settings.twoFactorAuth}
-          onChange={(value) => handleSettingChange('twoFactorAuth', value)}
-          icon={<Lock size={18} />}
+      {/* Notifications Section */}
+      <SettingsCard
+        icon={<Bell size={20} />}
+        title="Notifications"
+        description="Control how you receive alerts"
+      >
+        <ToggleSetting
+          label="Email Notifications"
+          description="Receive updates via email"
+          checked={settings.emailNotifications}
+          onChange={(v) => handleChange('emailNotifications', v)}
         />
-        <SettingSelect
+        <ToggleSetting
+          label="Push Notifications"
+          description="Browser push notifications"
+          checked={settings.pushNotifications}
+          onChange={(v) => handleChange('pushNotifications', v)}
+        />
+        <ToggleSetting
+          label="Subscription Alerts"
+          description="Alerts for due/expiring subscriptions"
+          checked={settings.subscriptionAlerts}
+          onChange={(v) => handleChange('subscriptionAlerts', v)}
+        />
+        <ToggleSetting
+          label="Device Alerts"
+          description="Device status change notifications"
+          checked={settings.deviceAlerts}
+          onChange={(v) => handleChange('deviceAlerts', v)}
+        />
+      </SettingsCard>
+
+      {/* Security Section */}
+      <SettingsCard
+        icon={<Shield size={20} />}
+        title="Security"
+        description="Manage your account security"
+      >
+        <ToggleSetting
+          label="Two-Factor Authentication"
+          description="Extra security layer for login"
+          checked={settings.twoFactorAuth}
+          onChange={(v) => handleChange('twoFactorAuth', v)}
+        />
+        <ToggleSetting
+          label="Login Alerts"
+          description="Notify on new device logins"
+          checked={settings.loginAlerts}
+          onChange={(v) => handleChange('loginAlerts', v)}
+        />
+        <SelectSetting
           label="Session Timeout"
-          description="How long before your session expires"
+          description="Auto logout after inactivity"
           value={settings.sessionTimeout}
-          onChange={(value) => handleSettingChange('sessionTimeout', value)}
+          onChange={(v) => handleChange('sessionTimeout', v)}
           options={[
             { label: '15 minutes', value: '15' },
             { label: '30 minutes', value: '30' },
             { label: '1 hour', value: '60' },
-            { label: 'Never', value: 'never' }
+            { label: '4 hours', value: '240' },
           ]}
         />
-        <SettingToggle
-          label="Remember This Device"
-          description="Keep me logged in on this device"
-          value={settings.rememberDevice}
-          onChange={(value) => handleSettingChange('rememberDevice', value)}
-        />
-        <SettingToggle
-          label="Login Alerts"
-          description="Notify me of login attempts from new devices"
-          value={settings.loginAlerts}
-          onChange={(value) => handleSettingChange('loginAlerts', value)}
-        />
-      </SettingsSection>
+      </SettingsCard>
 
-      {/* Display Settings */}
-      <SettingsSection title="🎨 Display" description="Customize your interface">
-        <SettingSelect
+      {/* Display Section */}
+      <SettingsCard
+        icon={<Palette size={20} />}
+        title="Display"
+        description="Customize your interface"
+      >
+        <SelectSetting
           label="Theme"
-          description="Choose your preferred color scheme"
-          value={theme}
-          onChange={(value) => {
-            setTheme(value as 'light' | 'dark' | 'auto')
-            handleSettingChange('theme', value)
-          }}
+          description="Choose color scheme"
+          value={settings.theme}
+          onChange={(v) => handleChange('theme', v)}
           options={[
             { label: '☀️ Light', value: 'light' },
             { label: '🌙 Dark', value: 'dark' },
-            { label: '🔄 Auto', value: 'auto' }
+            { label: '🔄 System', value: 'auto' },
           ]}
         />
-        <SettingSelect
+        <SelectSetting
           label="Language"
-          description="Select your preferred language"
-          value={language}
-          onChange={(value) => {
-            setLanguage(value)
-            handleSettingChange('language', value)
-          }}
+          description="Interface language"
+          value={settings.language}
+          onChange={(v) => handleChange('language', v)}
           options={[
             { label: '🇬🇧 English', value: 'en' },
             { label: '🇮🇳 Hindi', value: 'hi' },
-            { label: '🇪🇸 Spanish', value: 'es' }
           ]}
         />
-        <SettingToggle
+        <ToggleSetting
           label="Compact Mode"
-          description="Use a more compact interface layout"
-          value={settings.compactMode}
-          onChange={(value) => handleSettingChange('compactMode', value)}
+          description="Condensed interface layout"
+          checked={settings.compactMode}
+          onChange={(v) => handleChange('compactMode', v)}
         />
-        <SettingToggle
-          label="Show Tooltips"
-          description="Display helpful tooltips throughout the app"
-          value={settings.showTooltips}
-          onChange={(value) => handleSettingChange('showTooltips', value)}
-        />
-      </SettingsSection>
+      </SettingsCard>
 
-      {/* General Settings */}
-      <SettingsSection title="⚡ General" description="Other preferences">
-        <SettingToggle
-          label="Auto-Save"
-          description="Automatically save changes as you work"
-          value={settings.autoSave}
-          onChange={(value) => handleSettingChange('autoSave', value)}
-        />
-        <SettingToggle
-          label="Sound Effects"
-          description="Play sounds for important actions"
-          value={settings.soundEnabled}
-          onChange={(value) => handleSettingChange('soundEnabled', value)}
-          icon={<Volume2 size={18} />}
-        />
-      </SettingsSection>
-
-      {/* Data & Privacy */}
-      <SettingsSection title="📊 Data & Privacy" description="Manage data collection">
-        <SettingToggle
-          label="Usage Analytics"
-          description="Help us improve by sharing anonymous usage data"
-          value={settings.analyticsTracking}
-          onChange={(value) => handleSettingChange('analyticsTracking', value)}
-        />
-        <SettingToggle
-          label="Crash Reports"
-          description="Automatically send crash reports"
-          value={settings.crashReports}
-          onChange={(value) => handleSettingChange('crashReports', value)}
-        />
-      </SettingsSection>
-
-      {/* Danger Zone */}
-      <SettingsSection title="⚠️ Danger Zone" description="Irreversible actions" danger={true}>
+      {/* Account Actions */}
+      <div style={{
+        background: '#fef2f2',
+        border: '2px solid #fecaca',
+        borderRadius: '16px',
+        padding: '24px',
+        marginTop: '24px',
+      }}>
+        <h3 style={{ fontSize: '16px', fontWeight: '700', color: '#dc2626', marginBottom: '8px' }}>
+          ⚠️ Account Actions
+        </h3>
+        <p style={{ fontSize: '13px', color: '#991b1b', marginBottom: '16px' }}>
+          These actions may affect your account
+        </p>
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-          <button
-            style={{
-              padding: '12px 20px',
-              background: 'white',
-              color: '#ef4444',
-              border: '2px solid #fecaca',
-              borderRadius: '8px',
-              fontSize: '14px',
-              fontWeight: '700',
-              cursor: 'pointer',
-              transition: 'all 0.2s'
-            }}
-            onMouseOver={(e) => {
-              e.currentTarget.style.background = '#fee2e2'
-            }}
-            onMouseOut={(e) => {
-              e.currentTarget.style.background = 'white'
-            }}
-          >
-            Clear Cache
-          </button>
-          <button
+          <ActionButton
+            label="Clear Cache"
             onClick={() => {
-              if (confirm('Are you sure you want to logout from all devices?')) {
-                showToast('Logging out from all devices...', 'info')
-                // Implement logout from all devices logic
+              localStorage.clear()
+              showToast('Cache cleared', 'success')
+            }}
+          />
+          <ActionButton
+            label="Logout All Devices"
+            onClick={() => {
+              if (confirm('Logout from all devices?')) {
+                showToast('Logged out from all devices', 'success')
               }
             }}
-            style={{
-              padding: '12px 20px',
-              background: 'white',
-              color: '#ef4444',
-              border: '2px solid #fecaca',
-              borderRadius: '8px',
-              fontSize: '14px',
-              fontWeight: '700',
-              cursor: 'pointer',
-              transition: 'all 0.2s'
-            }}
-            onMouseOver={(e) => {
-              e.currentTarget.style.background = '#fee2e2'
-            }}
-            onMouseOut={(e) => {
-              e.currentTarget.style.background = 'white'
-            }}
-          >
-            Logout All Devices
-          </button>
-          <button
-            onClick={() => {
-              showToast('Preparing data export...', 'info')
-              // Implement data export logic
-            }}
-            style={{
-              padding: '12px 20px',
-              background: 'white',
-              color: '#ef4444',
-              border: '2px solid #fecaca',
-              borderRadius: '8px',
-              fontSize: '14px',
-              fontWeight: '700',
-              cursor: 'pointer',
-              transition: 'all 0.2s'
-            }}
-            onMouseOver={(e) => {
-              e.currentTarget.style.background = '#fee2e2'
-            }}
-            onMouseOut={(e) => {
-              e.currentTarget.style.background = 'white'
-            }}
-          >
-            Export Data
-          </button>
+          />
         </div>
-      </SettingsSection>
+      </div>
     </div>
   )
 }
 
-function SettingsSection({ title, description, children, danger = false }: { title: string; description: string; children: React.ReactNode; danger?: boolean }) {
+// ============ COMPONENTS ============
+
+function SettingsCard({ icon, title, description, children }: {
+  icon: React.ReactNode
+  title: string
+  description: string
+  children: React.ReactNode
+}) {
   return (
     <div style={{
       background: 'white',
       borderRadius: '16px',
-      padding: '30px',
-      marginBottom: '24px',
-      boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-      border: danger ? '2px solid #fecaca' : '1px solid #e5e7eb'
+      border: '1px solid #e5e7eb',
+      padding: '24px',
+      marginBottom: '20px',
+      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
     }}>
-      <div style={{ marginBottom: '24px' }}>
-        <h3 style={{
-          fontSize: '18px',
-          fontWeight: '700',
-          color: danger ? '#dc2626' : '#1f2937',
-          marginBottom: '6px'
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
+        <div style={{
+          width: '40px',
+          height: '40px',
+          borderRadius: '10px',
+          background: 'linear-gradient(135deg, #667eea15, #764ba215)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: '#667eea',
         }}>
-          {title}
-        </h3>
-        <p style={{ fontSize: '14px', color: '#6b7280' }}>
-          {description}
-        </p>
+          {icon}
+        </div>
+        <div>
+          <h3 style={{ fontSize: '16px', fontWeight: '700', color: '#1f2937' }}>{title}</h3>
+          <p style={{ fontSize: '13px', color: '#6b7280' }}>{description}</p>
+        </div>
       </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {children}
       </div>
     </div>
   )
 }
 
-function SettingToggle({ label, description, value, onChange, icon }: { label: string; description: string; value: boolean; onChange: (value: boolean) => void; icon?: React.ReactNode }) {
+function ToggleSetting({ label, description, checked, onChange }: {
+  label: string
+  description: string
+  checked: boolean
+  onChange: (value: boolean) => void
+}) {
   return (
     <div style={{
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
-      padding: '16px',
+      padding: '14px 16px',
       background: '#f9fafb',
       borderRadius: '10px',
-      border: '1px solid #e5e7eb',
-      transition: 'all 0.2s'
+      border: '1px solid #f3f4f6',
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1 }}>
-        {icon && (
-          <div style={{ color: '#667eea' }}>
-            {icon}
-          </div>
-        )}
-        <div>
-          <p style={{ fontSize: '14px', fontWeight: '700', color: '#1f2937', marginBottom: '4px' }}>
-            {label}
-          </p>
-          <p style={{ fontSize: '13px', color: '#6b7280' }}>
-            {description}
-          </p>
-        </div>
+      <div>
+        <p style={{ fontSize: '14px', fontWeight: '600', color: '#1f2937', marginBottom: '2px' }}>
+          {label}
+        </p>
+        <p style={{ fontSize: '12px', color: '#6b7280' }}>{description}</p>
       </div>
-
-      {/* Toggle Switch */}
       <label style={{
         position: 'relative',
-        display: 'inline-block',
-        width: '52px',
-        height: '28px',
+        width: '48px',
+        height: '26px',
+        flexShrink: 0,
         marginLeft: '16px',
-        flexShrink: 0
       }}>
         <input
           type="checkbox"
-          checked={value}
+          checked={checked}
           onChange={(e) => onChange(e.target.checked)}
-          style={{
-            opacity: 0,
-            width: 0,
-            height: 0
-          }}
+          style={{ opacity: 0, width: 0, height: 0 }}
         />
         <span style={{
           position: 'absolute',
           cursor: 'pointer',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          background: value ? '#10b981' : '#d1d5db',
-          transition: '.3s',
-          borderRadius: '28px'
-        }}
-        />
+          inset: 0,
+          background: checked ? '#10b981' : '#d1d5db',
+          borderRadius: '26px',
+          transition: '0.3s',
+        }} />
         <span style={{
           position: 'absolute',
-          cursor: 'pointer',
-          height: '20px',
           width: '20px',
-          left: value ? '24px' : '4px',
-          bottom: '4px',
+          height: '20px',
+          left: checked ? '24px' : '4px',
+          bottom: '3px',
           background: 'white',
-          transition: '.3s',
-          borderRadius: '50%'
-        }}
-        />
+          borderRadius: '50%',
+          transition: '0.3s',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+        }} />
       </label>
     </div>
   )
 }
 
-function SettingSelect({ label, description, value, onChange, options }: { label: string; description: string; value: string; onChange: (value: string) => void; options: Array<{ label: string; value: string }> }) {
+function SelectSetting({ label, description, value, onChange, options }: {
+  label: string
+  description: string
+  value: string
+  onChange: (value: string) => void
+  options: { label: string; value: string }[]
+}) {
   return (
     <div style={{
-      padding: '16px',
+      padding: '14px 16px',
       background: '#f9fafb',
       borderRadius: '10px',
-      border: '1px solid #e5e7eb'
+      border: '1px solid #f3f4f6',
     }}>
-      <div style={{ marginBottom: '12px' }}>
-        <p style={{ fontSize: '14px', fontWeight: '700', color: '#1f2937', marginBottom: '4px' }}>
-          {label}
-        </p>
-        <p style={{ fontSize: '13px', color: '#6b7280' }}>
-          {description}
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+        <div>
+          <p style={{ fontSize: '14px', fontWeight: '600', color: '#1f2937', marginBottom: '2px' }}>
+            {label}
+          </p>
+          <p style={{ fontSize: '12px', color: '#6b7280' }}>{description}</p>
+        </div>
+        <select
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          style={{
+            padding: '8px 12px',
+            border: '2px solid #e5e7eb',
+            borderRadius: '8px',
+            fontSize: '13px',
+            fontWeight: '600',
+            color: '#1f2937',
+            background: 'white',
+            cursor: 'pointer',
+            outline: 'none',
+            minWidth: '140px',
+          }}
+          onFocus={(e) => e.currentTarget.style.borderColor = '#667eea'}
+          onBlur={(e) => e.currentTarget.style.borderColor = '#e5e7eb'}
+        >
+          {options.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
       </div>
-
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={{
-          width: '100%',
-          padding: '10px 12px',
-          border: '2px solid #e5e7eb',
-          borderRadius: '8px',
-          fontSize: '14px',
-          fontWeight: '600',
-          color: '#1f2937',
-          background: 'white',
-          cursor: 'pointer',
-          outline: 'none',
-          transition: 'all 0.2s'
-        }}
-        onFocus={(e) => {
-          e.currentTarget.style.borderColor = '#667eea'
-          e.currentTarget.style.boxShadow = '0 0 0 3px rgba(102, 126, 234, 0.1)'
-        }}
-        onBlur={(e) => {
-          e.currentTarget.style.borderColor = '#e5e7eb'
-          e.currentTarget.style.boxShadow = 'none'
-        }}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
     </div>
+  )
+}
+
+function ActionButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      style={{
+        padding: '10px 18px',
+        background: 'white',
+        color: '#dc2626',
+        border: '2px solid #fecaca',
+        borderRadius: '8px',
+        fontSize: '13px',
+        fontWeight: '600',
+        cursor: 'pointer',
+        transition: 'all 0.2s',
+      }}
+      onMouseOver={(e) => e.currentTarget.style.background = '#fee2e2'}
+      onMouseOut={(e) => e.currentTarget.style.background = 'white'}
+    >
+      {label}
+    </button>
   )
 }

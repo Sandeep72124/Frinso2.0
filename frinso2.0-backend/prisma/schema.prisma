@@ -30,6 +30,92 @@ enum DeviceStatus {
   INACTIVE
 }
 
+// ==================== CUSTOM ROLE & PERMISSIONS ====================
+
+model CustomRole {
+  id            Int      @id @default(autoincrement())
+  name          String   @unique
+  displayName   String
+  description   String?  @db.Text
+  dashboardType String
+  accessLevel   String
+  isSystem      Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  createdById   Int?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  permissions RolePermission[]
+  appUsers    AppUser[]        @relation("AppUserCustomRole")
+  creator     AppUser?         @relation("CustomRoleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([accessLevel])
+  @@index([isActive])
+  @@index([name])
+  @@map("custom_roles")
+}
+
+model Module {
+  id          Int      @id @default(autoincrement())
+  key         String   @unique
+  name        String
+  description String?
+  icon        String?
+  href        String?
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  permissions RolePermission[]
+
+  @@index([key])
+  @@index([isActive])
+  @@index([sortOrder])
+  @@map("modules")
+}
+
+model RolePermission {
+  id        Int      @id @default(autoincrement())
+  roleId    Int
+  moduleId  Int
+  canMenu   Boolean  @default(false)
+  canCreate Boolean  @default(false)
+  canView   Boolean  @default(false)
+  canEdit   Boolean  @default(false)
+  canDelete Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  role   CustomRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  module Module     @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, moduleId])
+  @@index([roleId])
+  @@index([moduleId])
+  @@map("role_permissions")
+}
+
+model PermissionLog {
+  id          Int      @id @default(autoincrement())
+  userId      Int
+  action      String
+  entityType  String
+  entityId    Int?
+  entityName  String?
+  oldValue    Json?
+  newValue    Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  @@index([userId])
+  @@index([entityType])
+  @@index([action])
+  @@index([createdAt])
+  @@map("permission_logs")
+}
+
 // ==================== USER AUTHENTICATION MODELS ====================
 
 model User {
@@ -75,17 +161,42 @@ model Organization {
   templates        OrganizationTemplate[]
   deviceProvisions DeviceProvision[]
   subscriptions    Subscription[]
+  reportSchedules  ReportSchedule[]  // 🔥 ADDED: Opposite relation for ReportSchedule
+}
+
+model Solution {
+  id   Int    @id @default(autoincrement())
+  key  String @unique
+  name String
+
+  parameters SolutionParameter[]
+  templates  Template[]
+}
+
+model SolutionParameter {
+  id         Int    @id @default(autoincrement())
+  solutionId Int
+  name       String
+  unit       String
+  dataType   String
+  rawSource  String
+  scaling    Float
+
+  solution Solution @relation(fields: [solutionId], references: [id])
 }
 
 model Template {
-  id   Int    @id @default(autoincrement())
-  name String
+  id         Int    @id @default(autoincrement())
+  name       String
+  solutionId Int
 
-  organizations    OrganizationTemplate[]
-  deviceProvisions DeviceProvision[]
-  sensors          TemplateSensor[]
-  users            AppUser[]
+  organizations     OrganizationTemplate[]
+  deviceProvisions  DeviceProvision[]
+  users             AppUser[]
   templateDashboard TemplateDashboard?
+  templateSensors   TemplateSensor[]
+
+  solution Solution @relation(fields: [solutionId], references: [id])
 }
 
 model TemplateSensor {
@@ -143,14 +254,16 @@ model Device {
 // ==================== DEVICE PROVISION ====================
 
 model DeviceProvision {
-  id          Int          @id @default(autoincrement())
-  imeiNumber  String       @unique
+  id          Int               @id @default(autoincrement())
+  imeiNumber  String            @unique
   deviceName  String
   deviceAlias String
+  simNumber   String?
   latitude    String?
   longitude   String?
-  status      DeviceStatus @default(ACTIVE)
-  emoxStatus  String       @default("Disconnected N/A")
+  hwraConfig  DeviceHwraConfig?
+  status      DeviceStatus      @default(ACTIVE)
+  emoxStatus  String            @default("Disconnected N/A")
 
   isOnline       Boolean   @default(false)
   lastMqttDataAt DateTime?
@@ -176,13 +289,16 @@ model DeviceProvision {
   consumptionAlerts ConsumptionAlert[]
   dailyKLDAlerts    DailyKLDAlert[]
   subscriptions     Subscription[]
-
-  deviceData DeviceData[]
-  tickets Ticket[]
+  hourlyAggregates  HourlyAggregate[]
+  dailyAggregates   DailyAggregate[]
+  dailyKLDs         DailyKLD[]
+  deviceData        DeviceData[]
+  tickets           Ticket[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([simNumber])
   @@index([organizationId])
   @@index([vendorId])
   @@index([userId])
@@ -203,6 +319,7 @@ model Vendor {
   users            AppUser[]
   deviceProvisions DeviceProvision[]
   subscriptions    Subscription[]
+  reportSchedules  ReportSchedule[]  // 🔥 ADDED: Opposite relation for ReportSchedule
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -231,7 +348,11 @@ model AppUser {
   templateId Int?
   template   Template? @relation(fields: [templateId], references: [id], onDelete: SetNull)
 
-  allowedRoles UserRole[]
+  customRoleId Int?
+  customRole   CustomRole? @relation("AppUserCustomRole", fields: [customRoleId], references: [id], onDelete: SetNull)
+
+  reportSchedules ReportSchedule[] @relation("UserSchedules")
+  allowedRoles    UserRole[]
 
   deviceProvisions DeviceProvision[]
 
@@ -240,16 +361,18 @@ model AppUser {
 
   subscriptionsCreated Subscription[] @relation("SubscriptionCreatedBy")
 
-  phone       String?
-  address     String?
-  city        String?
-  state       String?
-  country     String?
-  zipCode     String?
-  department  String?
-  designation String?
+  createdCustomRoles CustomRole[] @relation("CustomRoleCreator")
+
+  phone        String?
+  address      String?
+  city         String?
+  state        String?
+  country      String?
+  zipCode      String?
+  department   String?
+  designation  String?
   profileImage String?
-  lastLogin   DateTime?
+  lastLogin    DateTime?
 
   settings UserSettings?
 
@@ -259,6 +382,7 @@ model AppUser {
   @@index([email])
   @@index([organizationId])
   @@index([vendorId])
+  @@index([customRoleId])
   @@index([createdAt])
 }
 
@@ -266,31 +390,31 @@ model AppUser {
 
 model UserSettings {
   id Int @id @default(autoincrement())
-  
-  userId Int @unique
-  user AppUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  theme String @default("light")
+  userId Int     @unique
+  user   AppUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  theme    String @default("light")
   language String @default("en")
 
   emailNotifications Boolean @default(true)
-  pushNotifications Boolean @default(true)
+  pushNotifications  Boolean @default(true)
   subscriptionAlerts Boolean @default(true)
-  deviceAlerts Boolean @default(true)
-  weeklyDigest Boolean @default(false)
+  deviceAlerts       Boolean @default(true)
+  weeklyDigest       Boolean @default(false)
 
-  twoFactorAuth Boolean @default(true)
-  sessionTimeout String @default("30")
+  twoFactorAuth  Boolean @default(true)
+  sessionTimeout String  @default("30")
   rememberDevice Boolean @default(true)
-  loginAlerts Boolean @default(true)
+  loginAlerts    Boolean @default(true)
 
-  autoSave Boolean @default(true)
-  compactMode Boolean @default(false)
+  autoSave     Boolean @default(true)
+  compactMode  Boolean @default(false)
   showTooltips Boolean @default(true)
   soundEnabled Boolean @default(true)
 
   analyticsTracking Boolean @default(true)
-  crashReports Boolean @default(true)
+  crashReports      Boolean @default(true)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -313,10 +437,10 @@ model RealTimeAlert {
   email              String
   alertStatus        Boolean @default(true)
   emailStatus        Boolean @default(true)
-createdByUserId Int
-createdByRole   String
-organizationId  Int?
-vendorId        Int?
+  createdByUserId    Int
+  createdByRole      String
+  organizationId     Int?
+  vendorId           Int?
 
   deviceProvision DeviceProvision @relation(fields: [deviceProvisionId], references: [id], onDelete: Cascade)
 
@@ -325,6 +449,9 @@ vendorId        Int?
 
   @@index([deviceProvisionId])
   @@index([alertStatus])
+  @@index([createdByUserId])
+  @@index([organizationId])
+  @@index([vendorId])
 }
 
 model ConsumptionAlert {
@@ -342,16 +469,16 @@ model ConsumptionAlert {
   alertStatus        Boolean @default(true)
   emailStatus        Boolean @default(true)
 
-  // 🔐 OWNERSHIP (ADD THESE)
-  createdById     Int
-  organizationId  Int?
-  vendorId        Int?
+  createdById    Int
+  organizationId Int?
+  vendorId       Int?
 
   deviceProvision DeviceProvision @relation(fields: [deviceProvisionId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@index([deviceProvisionId])
   @@index([createdById])
   @@index([organizationId])
   @@index([vendorId])
@@ -370,10 +497,10 @@ model DailyKLDAlert {
   email              String
   alertStatus        Boolean @default(true)
   emailStatus        Boolean @default(true)
-createdByUserId Int
-createdByRole   String
-organizationId  Int?
-vendorId        Int?
+  createdByUserId    Int
+  createdByRole      String
+  organizationId     Int?
+  vendorId           Int?
 
   deviceProvision DeviceProvision @relation(fields: [deviceProvisionId], references: [id], onDelete: Cascade)
 
@@ -383,6 +510,53 @@ vendorId        Int?
   @@index([deviceProvisionId])
   @@index([alertStatus])
   @@index([periodicity])
+  @@index([createdByUserId])
+  @@index([organizationId])
+  @@index([vendorId])
+}
+
+model HourlyAggregate {
+  id        Int      @id @default(autoincrement())
+  deviceId  Int
+  sensor    String
+  hour      DateTime
+  avgValue  Float?
+  minValue  Float?
+  maxValue  Float?
+  lastValue Float?
+
+  device DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, sensor, hour], name: "deviceId_sensor_hour")
+  @@index([deviceId, hour])
+}
+
+model DailyAggregate {
+  id        Int      @id @default(autoincrement())
+  deviceId  Int
+  sensor    String
+  day       DateTime
+  avgValue  Float?
+  minValue  Float?
+  maxValue  Float?
+  lastValue Float?
+
+  device DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, sensor, day], name: "deviceId_sensor_day")
+  @@index([deviceId, day])
+}
+
+model DailyKLD {
+  id       Int      @id @default(autoincrement())
+  deviceId Int
+  sensor   String
+  day      DateTime
+  kld      Float
+
+  device DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, sensor, day], name: "deviceId_sensor_day")
 }
 
 // ==================== TAG MANAGEMENT ====================
@@ -403,12 +577,12 @@ model Tag {
 // ==================== EVENT LOG ====================
 
 model EventLog {
-  id          Int      @id @default(autoincrement())
+  id          Int    @id @default(autoincrement())
   eventType   String
   user        String
   deviceName  String
-  description String   @db.Text
-  status      String   @default("success")
+  description String @db.Text
+  status      String @default("success")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -421,7 +595,7 @@ model EventLog {
 // ==================== DEVICE DATA ====================
 
 model DeviceData {
-  id       Int     @id @default(autoincrement())
+  id       Int             @id @default(autoincrement())
   deviceId Int
   device   DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
@@ -430,7 +604,7 @@ model DeviceData {
   firmwareVersion String?
   rawPayload      Json?
 
-  mqttTopic String?
+  mqttTopic   String?
   mqttPayload Json?
 
   createdAt DateTime @default(now())
@@ -442,20 +616,36 @@ model DeviceData {
   @@index([createdAt])
 }
 
+// ==================== REPORT SCHEDULE ====================
+
 model ReportSchedule {
   id           Int       @id @default(autoincrement())
-  reportHeader String    @db.VarChar(255)
-  reportFormat String    @db.VarChar(50)
-  reportDay    String    @db.VarChar(20)
-  reportTime   String    @db.VarChar(10)
-  email        String    @db.VarChar(255)
-  deviceIds    String    @db.Text
+  reportType   String    @default("General Report")  // 🔥 Added default for existing rows
+  reportHeader String?
+  reportFormat String
+  reportDay    String
+  reportTime   String
+  email        String
+  deviceIds    String?
   isActive     Boolean   @default(true)
   lastSent     DateTime?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
 
-  @@index([reportDay, reportTime])
+  // 🔥 RBAC Fields - Important for user filtering
+  createdById    Int?
+  createdByUser  AppUser?      @relation("UserSchedules", fields: [createdById], references: [id], onDelete: SetNull)
+  
+  organizationId Int?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  
+  vendorId       Int?
+  vendor         Vendor?       @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdById])
+  @@index([organizationId])
+  @@index([vendorId])
   @@index([isActive])
   @@map("report_schedules")
 }
@@ -463,24 +653,24 @@ model ReportSchedule {
 // ==================== TICKET MANAGEMENT ====================
 
 model Ticket {
-  id             Int     @id @default(autoincrement())
-  ticketNumber   String  @unique
-  deviceId       Int
-  device         DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-  category       String
-  message        String  @db.Text
-  contactPerson  String?
-  contactNumber  String?
-  onSiteAvailability Boolean @default(false)
-  attachments    String?
-  status         String  @default("Open")
-  createdById    Int
-  createdByUser  AppUser @relation("TicketCreatedBy", fields: [createdById], references: [id], onDelete: Cascade)
-  resolvedById   Int?
-  resolvedByUser AppUser? @relation("TicketResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
-  createdAt      DateTime @default(now())
-  resolvedAt     DateTime?
-  updatedAt      DateTime @updatedAt
+  id                 Int             @id @default(autoincrement())
+  ticketNumber       String          @unique
+  deviceId           Int
+  device             DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  category           String
+  message            String          @db.Text
+  contactPerson      String?
+  contactNumber      String?
+  onSiteAvailability Boolean         @default(false)
+  attachments        String?
+  status             String          @default("Open")
+  createdById        Int
+  createdByUser      AppUser         @relation("TicketCreatedBy", fields: [createdById], references: [id], onDelete: Cascade)
+  resolvedById       Int?
+  resolvedByUser     AppUser?        @relation("TicketResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+  createdAt          DateTime        @default(now())
+  resolvedAt         DateTime?
+  updatedAt          DateTime        @updatedAt
 
   @@index([deviceId])
   @@index([status])
@@ -495,20 +685,18 @@ model SubscriptionPlan {
   id          Int     @id @default(autoincrement())
   name        String
   description String? @db.Text
-  
-  // NEW FIELDS - Add these
-  planType    String  @default("ORGANIZATION") // ORGANIZATION, VENDOR, DEVICE
-  
-  duration    Int     // Duration in days
-  price       Float
-  features    String  @db.Text // JSON array of features
-  
-  // NEW FIELDS - Add these
-  maxDevices  Int?    // Maximum devices allowed (null = unlimited)
-  maxUsers    Int?    // Maximum users allowed (null = unlimited)
-  supportLevel String @default("Standard") // Basic, Standard, Priority, Premium 24/7
-  
-  isActive    Boolean @default(true)
+
+  planType String @default("ORGANIZATION")
+
+  duration Int
+  price    Float
+  features String @db.Text
+
+  maxDevices   Int?
+  maxUsers     Int?
+  supportLevel String @default("Standard")
+
+  isActive Boolean @default(true)
 
   subscriptions Subscription[]
 
@@ -519,19 +707,20 @@ model SubscriptionPlan {
   @@index([isActive])
   @@map("subscription_plans")
 }
+
 model SubscriptionReminder {
-  id              Int      @id @default(autoincrement())
-  subscriptionId  Int
-  subscription    Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
-  
-  reminderType    String   // EXPIRY_7_DAYS, EXPIRY_30_DAYS, PAYMENT_DUE, RENEWAL_NOTICE
-  sentAt          DateTime @default(now())
-  sentTo          String   // Email address
-  sentBy          Int?     // Admin user ID who triggered it
-  status          String   @default("SENT") // SENT, FAILED, DELIVERED
-  
-  createdAt       DateTime @default(now())
-  
+  id             Int          @id @default(autoincrement())
+  subscriptionId Int
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  reminderType String
+  sentAt       DateTime @default(now())
+  sentTo       String
+  sentBy       Int?
+  status       String   @default("SENT")
+
+  createdAt DateTime @default(now())
+
   @@index([subscriptionId])
   @@index([reminderType])
   @@index([sentAt])
@@ -539,51 +728,63 @@ model SubscriptionReminder {
 }
 
 model Subscription {
-  id                 Int      @id @default(autoincrement())
-  subscriptionNumber String   @unique
-  subscriptionType   String   // ORGANIZATION, VENDOR, DEVICE
-  
-  organizationId     Int?
-  organization       Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  
-  vendorId           Int?
-  vendor             Vendor? @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  
-  deviceId           Int?
-  device             DeviceProvision? @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-  
-  planId             Int?
-  plan               SubscriptionPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
-  
-  startDate          DateTime
-  endDate            DateTime
-  dueDate            DateTime?
-  customDuration     Int?
-  
-  amount             Float
-  paymentStatus      String   @default("PENDING") // PENDING, PAID, OVERDUE, CANCELLED
-  paymentDate        DateTime?
-  
-  shippingDate       DateTime?
-  deviceLevel        String?
-  
-  status             String   @default("ACTIVE") // ACTIVE, EXPIRED, CANCELLED, SUSPENDED
-  autoRenewal        Boolean  @default(false)
-  
-  // NEW - For tracking last reminder sent
-  lastReminderSent   DateTime?
-  reminderCount      Int      @default(0)
-  
-  notes              String?  @db.Text
-  
-  createdById        Int
-  createdBy          AppUser  @relation("SubscriptionCreatedBy", fields: [createdById], references: [id])
-  
-  // NEW - Relation to reminders
-  reminders          SubscriptionReminder[]
-  
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                 Int    @id @default(autoincrement())
+  subscriptionNumber String @unique
+  subscriptionType   String
+
+  organizationId Int?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  vendorId Int?
+  vendor   Vendor? @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  deviceId Int?
+  device   DeviceProvision? @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  planId Int?
+  plan   SubscriptionPlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+
+  startDate      DateTime
+  endDate        DateTime
+  dueDate        DateTime?
+  customDuration Int?
+
+  amount        Float
+  paymentStatus String    @default("PENDING")
+  paymentDate   DateTime?
+
+  transactionId   String?   @unique
+  planName        String?
+  planCategory    String?
+  entityName      String?
+  entityId        Int?
+  dashboardPrice  Float?    @default(0)
+  simPrice        Float?    @default(0)
+  razorpayOrderId String?
+  shippingDate    DateTime?
+  deviceLevel     String?
+
+  status         String  @default("ACTIVE")
+  autoRenewal    Boolean @default(false)
+  activationDate String?
+  parentId       Int?
+  isScheduled    Boolean @default(false)
+
+  parent   Subscription?  @relation("SubscriptionRenewal", fields: [parentId], references: [id], onDelete: SetNull)
+  renewals Subscription[] @relation("SubscriptionRenewal")
+
+  lastReminderSent DateTime?
+  reminderCount    Int       @default(0)
+
+  notes String? @db.Text
+
+  createdById Int
+  createdBy   AppUser @relation("SubscriptionCreatedBy", fields: [createdById], references: [id])
+
+  reminders SubscriptionReminder[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   @@index([organizationId])
   @@index([vendorId])
@@ -614,27 +815,47 @@ model PaymentHistory {
 
 model ModbusConfig {
   id Int @id @default(autoincrement())
-  
-  deviceId Int @unique
-  device DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
-  
-  type String // "rtu" or "tcp"
-  
-  status String @default("INACTIVE")
+
+  deviceId Int             @unique
+  device   DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  type String
+
+  // RTU CONFIG
+  baudRate   Int?
+  stopBits   Int?
+  parity     Int?
+  wordLength Int?
+  sleepTime  Int?
+  modbusStep       String?
+  modbusStepStatus String?
+
+  // TCP CONFIG
+  ipAddress String?
+  port      Int?
+  unitId    Int?
+
+  // SENSORS
+  sensors Json? @default("[]")
+
+  // STATUS
+  status        String    @default("INACTIVE")
   lastAppliedAt DateTime?
-  lastFailedAt DateTime?
+  lastFailedAt  DateTime?
   failureReason String?
-  
-  configJson Json
-  sensorsJson Json
-  
-  mqttTopic String?
-  mqttSentAt DateTime?
+
+  // MQTT
+  mqttTopic          String?
+  mqttSentAt         DateTime?
   mqttAcknowledgedAt DateTime?
-  
+
+  // LEGACY
+  configJson  Json?
+  sensorsJson Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  
+
   @@index([deviceId])
   @@index([status])
   @@index([type])
@@ -644,15 +865,51 @@ model ModbusConfig {
 // ==================== TEMPLATE DASHBOARD ====================
 
 model TemplateDashboard {
-  id          Int      @id @default(autoincrement())
-  templateId  Int      @unique
-  template    Template @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  id           Int      @id @default(autoincrement())
+  templateId   Int      @unique
+  template     Template @relation(fields: [templateId], references: [id], onDelete: Cascade)
   dashboardUrl String
-  username    String
-  password    String
-  description String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  username     String
+  password     String
+  description  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   @@index([templateId])
+}
+
+model DeviceHwraConfig {
+  id Int @id @default(autoincrement())
+
+  deviceId Int             @unique
+  device   DeviceProvision @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  // HWRA / CPCB Fields
+  nocNumber                  String?
+  userKey                    String?
+  companyName                String?
+  abstractionStructureNumber String?
+  vendorFirmName             String?
+
+  // CONTROL
+  isActive Boolean @default(false)
+
+  // TARGET TYPE
+  targetType String
+
+  // MQTT TARGET
+  targetMqttBroker   String?
+  targetMqttTopic    String?
+  targetMqttUsername String?
+  targetMqttPassword String?
+
+  // HTTP / CPCB TARGET
+  targetHttpUrl     String?
+  targetHttpHeaders Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([deviceId])
+  @@map("device_hwra_configs")
 }

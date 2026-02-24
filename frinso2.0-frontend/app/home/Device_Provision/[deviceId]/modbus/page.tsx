@@ -12,7 +12,20 @@ interface DeviceInfo {
   deviceAlias?: string
   lastDataAt?: string
   firmwareVersion?: string
+  isOnline?: boolean
+  emqxConnected?: boolean
   parameters?: string[]
+  parameterDetails?: ParameterDetail[]
+  templateName?: string
+  solutionName?: string
+}
+
+interface ParameterDetail {
+  id: number
+  name: string
+  unit: string
+  dataType: string
+  scaling: number
 }
 
 interface SensorRow {
@@ -30,9 +43,10 @@ interface SensorRow {
 interface Toast {
   show: boolean
   message: string
-  type: 'success' | 'error'
+  type: 'success' | 'error' | 'info'
 }
 
+// RTU Configuration
 interface RTUConfig {
   baudRate: string
   stopBits: string
@@ -42,962 +56,553 @@ interface RTUConfig {
   firmwareVersion: string
 }
 
+// TCP Configuration - All Fields
 interface TCPConfig {
   ipAddress: string
   port: string
   unitId: string
   pollingTimeout: string
   publishFrequency: string
+  sleepTime: string
+  connectionTimeout: string
+  retryCount: string
+  retryDelay: string
   logLevel: string
   gitUpdates: boolean
 }
 
 interface ProgressStep {
   step: number
-  message: string
+  name: string
   status: 'pending' | 'in-progress' | 'completed' | 'failed'
 }
 
 export const MODBUS_DATA_TYPES = [
-  { label: 'INT16 (Signed)', value: 'int16SignedAB' },
-  { label: 'UINT16 (Unsigned)', value: 'int16UnsignedAB' },
+  { label: 'INT16 (Signed AB)', value: 'int16SignedAB' },
+  { label: 'INT16 (Signed BA)', value: 'int16SignedBA' },
+  { label: 'UINT16 (Unsigned AB)', value: 'int16UnsignedAB' },
+  { label: 'UINT16 (Unsigned BA)', value: 'int16UnsignedBA' },
   { label: 'BOOL / BIT', value: 'bitBoolean' },
   { label: 'INT32 (ABCD)', value: 'int32SignedABCD' },
+  { label: 'INT32 (DCBA)', value: 'int32SignedDCBA' },
+  { label: 'INT32 (BADC)', value: 'int32SignedBADC' },
   { label: 'INT32 (CDAB)', value: 'int32SignedCDAB' },
   { label: 'UINT32 (ABCD)', value: 'int32UnsignedABCD' },
   { label: 'UINT32 (CDAB)', value: 'int32UnsignedCDAB' },
   { label: 'FLOAT32 (ABCD)', value: 'ieeeFloat32ABCD' },
-  { label: 'FLOAT32 (CDAB)', value: 'ieeeFloat32CDAB' },
-  { label: 'FLOAT32 (BADC)', value: 'ieeeFloat32BADC' },
   { label: 'FLOAT32 (DCBA)', value: 'ieeeFloat32DCBA' },
-  { label: 'INT64 (ABCD EFGH)', value: 'int64SignedABCDEFGH' },
-  { label: 'UINT64 (ABCD EFGH)', value: 'int64UnsignedABCDEFGH' },
-  { label: 'FLOAT64 / DOUBLE', value: 'ieeeFloat64ABCDEFGH' },
+  { label: 'FLOAT32 (BADC)', value: 'ieeeFloat32BADC' },
+  { label: 'FLOAT32 (CDAB)', value: 'ieeeFloat32CDAB' },
 ]
 
-export const DATA_TYPES = [
-  { label: 'Unsigned 8 Bit (U8)', value: 'PARAM_TYPE_U8' },
-  { label: 'Signed 16 Bit (I16)', value: 'PARAM_TYPE_I16' },
-  { label: 'Unsigned 16 Bit (U16)', value: 'PARAM_TYPE_U16' },
-  { label: 'Signed 32 Bit (I32)', value: 'PARAM_TYPE_I32' },
-  { label: 'Unsigned 32 Bit (U32)', value: 'PARAM_TYPE_U32' },
-  { label: 'Float', value: 'PARAM_TYPE_FLOAT' },
-  { label: 'Double', value: 'PARAM_TYPE_DOUBLE' },
-  { label: 'Boolean', value: 'PARAM_TYPE_BOOL' },
-  { label: 'String', value: 'PARAM_TYPE_STRING' }
-]
-
-export const DATA_SIZES = [
-  { label: '1 Byte', value: '1' },
-  { label: '2 Bytes', value: '2' },
-  { label: '4 Bytes', value: '4' },
-  { label: '8 Bytes', value: '8' },
+// Step names
+const STEP_NAMES = [
+  'Mod Configuration Details updated',
+  'Sensor Configuration Details updated',
+  'Version Configuration Details updated',
+  'Mod configuration done successfully.',
+  'Restarting Device',
 ]
 
 export default function ModbusConfigurationPage() {
   const pathname = usePathname()
-  
   const pathParts = pathname.split('/').filter(Boolean)
   const deviceId = pathParts[2]
-  
-  console.log('🎯 Full pathname:', pathname)
-  console.log('🎯 Path parts:', pathParts)
-  console.log('🎯 Extracted Device ID:', deviceId)
 
   const [activeTab, setActiveTab] = useState<TabType>('rtu')
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [retrieving, setRetrieving] = useState(false)
-  const [configRetrieved, setConfigRetrieved] = useState(false)
+  const [checkingEmqx, setCheckingEmqx] = useState(false)
   const [toast, setToast] = useState<Toast>({ show: false, message: '', type: 'success' })
-
-  // 🔥 WARNING & PROGRESS MODALS
-  const [showWarning, setShowWarning] = useState(false)
+  const [showConfirmModal, setShowConfirmModal] = useState(false)
+  
+  // Progress Modal State
   const [showProgress, setShowProgress] = useState(false)
   const [progressSteps, setProgressSteps] = useState<ProgressStep[]>([])
+  const [progressComplete, setProgressComplete] = useState(false)
+  const [progressSuccess, setProgressSuccess] = useState(false)
+  const [progressError, setProgressError] = useState<string | null>(null)
 
-  // RTU Config State
+  // RTU Config
   const [rtuConfig, setRtuConfig] = useState<RTUConfig>({
     baudRate: '9600',
     stopBits: '1',
     parity: 'None',
     wordLength: '8',
-    sleepTime: '60',
-    firmwareVersion: ''
+    sleepTime: '3',
+    firmwareVersion: '',
   })
   const [rtuSensors, setRtuSensors] = useState<SensorRow[]>([])
 
-  // TCP Config State
+  // TCP Config - All Fields
   const [tcpConfig, setTcpConfig] = useState<TCPConfig>({
     ipAddress: '',
     port: '502',
     unitId: '1',
-    pollingTimeout: '10',
+    pollingTimeout: '1000',
     publishFrequency: '10',
+    sleepTime: '3',
+    connectionTimeout: '5000',
+    retryCount: '3',
+    retryDelay: '1000',
     logLevel: 'INFO',
-    gitUpdates: false
+    gitUpdates: false,
   })
   const [tcpSensors, setTcpSensors] = useState<SensorRow[]>([])
 
-  // 🔥 EDIT MODE STATE
   const [editingSensorId, setEditingSensorId] = useState<string | null>(null)
   const [editingSensor, setEditingSensor] = useState<Partial<SensorRow> | null>(null)
 
-  const showToast = (message: string, type: 'success' | 'error') => {
+  const showToast = (message: string, type: 'success' | 'error' | 'info') => {
     setToast({ show: true, message, type })
-    setTimeout(() => {
-      setToast({ show: false, message: '', type: 'success' })
-    }, 4000)
-  }
-
-  // 🔥 PROGRESS SIMULATION WITH STEPS
-  const simulateProgress = async () => {
-    setShowProgress(true)
-    
-    const steps: ProgressStep[] = [
-      { step: 1, message: 'Validating configuration', status: 'in-progress' },
-      { step: 2, message: 'Preparing MQTT message', status: 'pending' },
-      { step: 3, message: 'Sending to gateway', status: 'pending' },
-      { step: 4, message: 'Device applying settings', status: 'pending' },
-      { step: 5, message: 'Restarting device', status: 'pending' }
-    ]
-    setProgressSteps(steps)
-
-    // Step 1
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setProgressSteps(prev => prev.map((s, i) => i === 0 ? { ...s, status: 'completed' } : s))
-
-    // Step 2
-    setProgressSteps(prev => prev.map((s, i) => i === 1 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 800))
-    setProgressSteps(prev => prev.map((s, i) => i === 1 ? { ...s, status: 'completed' } : s))
-
-    // Step 3
-    setProgressSteps(prev => prev.map((s, i) => i === 2 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setProgressSteps(prev => prev.map((s, i) => i === 2 ? { ...s, status: 'completed' } : s))
-
-    // Step 4
-    setProgressSteps(prev => prev.map((s, i) => i === 3 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 1500))
-    setProgressSteps(prev => prev.map((s, i) => i === 3 ? { ...s, status: 'completed' } : s))
-
-    // Step 5
-    setProgressSteps(prev => prev.map((s, i) => i === 4 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 1500))
-    setProgressSteps(prev => prev.map((s, i) => i === 4 ? { ...s, status: 'completed' } : s))
-
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setShowProgress(false)
+    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 4000)
   }
 
   useEffect(() => {
-    if (!deviceId || deviceId === 'Device_Provision') {
-      console.error('❌ Invalid device ID:', deviceId)
-      showToast('Invalid device ID', 'error')
-      return
-    }
-
-    const loadAllData = async () => { 
-      try {
-        setLoading(true)
-        console.log('📡 Starting data load for device:', deviceId)
-        await fetchDeviceMaster()
-      } catch (err) {
-        console.error('❌ Error loading data:', err)
-        showToast('Failed to load device data', 'error')
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    loadAllData()
+    if (!deviceId || deviceId === 'Device_Provision') return
+    fetchDeviceData()
   }, [deviceId])
 
-  // ✅ FETCH DEVICE INFO FROM /data/modbus ENDPOINT
-  const fetchDeviceMaster = async () => {
-    console.log('📡 Fetching device master for ID:', deviceId)
-    const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/modbus`)
-
-    if (!res.ok) {
-      throw new Error('Failed to fetch device master info')
-    }
-
-    const data = await res.json()
-    console.log('✅ Device master fetched:', data)
-
-    // Extract firmware from DeviceData.firmwareVersion
-    const firmware = data.device?.firmwareVersion || 'N/A'
-    console.log('📡 Firmware extracted from DeviceData:', firmware)
-
-    // Extract parameters from DeviceData.rawPayload.Int_val
-    let parameters: string[] = []
-    if (data.device?.parameters && Array.isArray(data.device.parameters)) {
-      parameters = data.device.parameters
-      console.log('📡 Parameters extracted from Int_val:', parameters)
-    }
-
-    setDeviceInfo({
-      id: data.device?.id,
-      imeiNumber: data.device?.imeiNumber,
-      deviceName: data.device?.deviceName,
-      deviceAlias: data.device?.deviceAlias,
-      lastDataAt: data.device?.lastDataAt || '--/--/---- --:--',
-      firmwareVersion: firmware,
-      parameters: parameters
-    })
-
-    // SET FIRMWARE IN RTU CONFIG
-    setRtuConfig(prev => ({
-      ...prev,
-      firmwareVersion: firmware
-    }))
-  }
-
-  const fetchSavedConfig = async () => {
+  const fetchDeviceData = async () => {
     try {
-      setRetrieving(true)
-      console.log('📡 Fetching saved Modbus config for device:', deviceId)
-      
-      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/modbus`)
-      
-      if (!res.ok) {
-        console.warn(`⚠️ Failed to fetch config: ${res.status}`)
-        showToast('❌ No saved configuration found', 'error')
-        setConfigRetrieved(false)
-        return
-      }
-
+      setLoading(true)
+      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/modbus`, { credentials: 'include' })
+      if (!res.ok) throw new Error('Failed to fetch')
       const data = await res.json()
-      const config = data.config
-      
-      if (!config) {
-        console.warn('⚠️ No config found in response')
-        showToast('❌ No Modbus configuration saved yet', 'error')
-        setConfigRetrieved(false)
-        return
-      }
 
-      if (config.type === 'rtu') {
-        setActiveTab('rtu')
-        const cfg = config.config as any
-        
-        setRtuConfig({
-          baudRate: cfg.baudRate?.toString() || '9600',
-          stopBits: cfg.stopBits?.toString() || '1',
-          parity: cfg.parity === 0 ? 'None' : cfg.parity === 1 ? 'Even' : 'Odd',
-          wordLength: cfg.wordLength?.toString() || '8',
-          sleepTime: cfg.sleepTime?.toString() || '60',
-          firmwareVersion: cfg.firmwareVersion || deviceInfo?.firmwareVersion || ''
-        })
-        
-        const transformedSensors: SensorRow[] = Array.isArray(config.sensors) 
-          ? config.sensors.map((sensor: any, idx: number) => ({
-              id: sensor.id || `sensor-${idx}`,
-              parameterName: sensor.parameterName || '',
-              registerType: sensor.registerType || 'Holding Register',
-              registerAddress: sensor.registerAddress?.toString() || '0',
-              slaveId: sensor.slaveId?.toString() || '1',
-              scalingFactor: sensor.scalingFactor?.toString() || '1',
-              modbusDataType: sensor.modbusDataType || 'int16SignedAB',
-              dataType: sensor.dataType || 'PARAM_TYPE_I16',
-              dataSize: sensor.dataSize?.toString() || '2'
-            }))
-          : []
-        
-        setRtuSensors(transformedSensors)
-        
-      } else if (config.type === 'tcp') {
-        setActiveTab('tcp')
-        const cfg = config.config as any
-        
-        setTcpConfig({
-          ipAddress: cfg.ipAddress || '',
-          port: cfg.port?.toString() || '502',
-          unitId: cfg.unitId?.toString() || '1',
-          pollingTimeout: cfg.pollingTimeout?.toString() || '10',
-          publishFrequency: cfg.publishFrequency?.toString() || '10',
-          logLevel: cfg.logLevel || 'INFO',
-          gitUpdates: cfg.gitUpdates || false
-        })
-        
-        const transformedSensors: SensorRow[] = Array.isArray(config.sensors) 
-          ? config.sensors.map((sensor: any, idx: number) => ({
-              id: sensor.id || `sensor-${idx}`,
-              parameterName: sensor.parameterName || '',
-              registerType: sensor.registerType || 'Holding Register',
-              registerAddress: sensor.registerAddress?.toString() || '0',
-              slaveId: sensor.slaveId?.toString() || '1',
-              scalingFactor: sensor.scalingFactor?.toString() || '1',
-              modbusDataType: sensor.modbusDataType || 'int16SignedAB',
-              dataType: sensor.dataType || 'PARAM_TYPE_I16',
-              dataSize: sensor.dataSize?.toString() || '2'
-            }))
-          : []
-        
-        setTcpSensors(transformedSensors)
-      }
+      setDeviceInfo({
+        id: data.device?.id,
+        imeiNumber: data.device?.imeiNumber,
+        deviceName: data.device?.deviceName,
+        deviceAlias: data.device?.deviceAlias,
+        isOnline: data.device?.isOnline,
+        emqxConnected: data.device?.emqxConnected ?? data.device?.isOnline,
+        lastDataAt: data.device?.lastDataAt || '--/--/---- --:--',
+        firmwareVersion: data.device?.firmwareVersion || 'N/A',
+        parameters: data.device?.parameters || [],
+        parameterDetails: data.device?.parameterDetails || [],
+        templateName: data.device?.templateName,
+        solutionName: data.device?.solutionName,
+      })
 
-      setConfigRetrieved(true)
-      showToast('✅ Configuration retrieved successfully!', 'success')
-    } catch (error) {
-      console.error('Error fetching saved config:', error)
-      showToast('❌ Failed to retrieve configuration', 'error')
-      setConfigRetrieved(false)
+      setRtuConfig((prev) => ({ ...prev, firmwareVersion: data.device?.firmwareVersion || 'N/A' }))
+      if (data.config) loadExistingConfig(data.config)
+    } catch (err) {
+      showToast('Failed to load device data', 'error')
     } finally {
-      setRetrieving(false)
+      setLoading(false)
     }
   }
 
-  const validateConfig = (): { valid: boolean; message: string } => {
-    if (activeTab === 'rtu') {
-      if (!rtuConfig.baudRate || !rtuConfig.stopBits || !rtuConfig.wordLength) {
-        return { valid: false, message: '❌ Please fill all required RTU fields: Baud Rate, Stop Bits, Word Length' }
+  const checkEmqxStatus = async (): Promise<boolean> => {
+    try {
+      setCheckingEmqx(true)
+      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`, { credentials: 'include' })
+      if (!res.ok) return false
+      const data = await res.json()
+      setDeviceInfo((prev) => (prev ? { ...prev, isOnline: data.isOnline, emqxConnected: data.isOnline } : null))
+      return data.isOnline === true
+    } catch (err) {
+      return false
+    } finally {
+      setCheckingEmqx(false)
+    }
+  }
+
+  const loadExistingConfig = (config: any) => {
+    if (config.type === 'rtu') {
+      setActiveTab('rtu')
+      const cfg = config.config || {}
+      setRtuConfig({
+        baudRate: cfg.baudRate?.toString() || '9600',
+        stopBits: cfg.stopBits?.toString() || '1',
+        parity: cfg.parity === 0 ? 'None' : cfg.parity === 1 ? 'Odd' : cfg.parity === 2 ? 'Even' : 'None',
+        wordLength: cfg.wordLength?.toString() || '8',
+        sleepTime: cfg.sleepTime?.toString() || '3',
+        firmwareVersion: cfg.firmwareVersion || '',
+      })
+      if (config.sensors?.length) {
+        setRtuSensors(config.sensors.map((s: any, i: number) => ({
+          id: s.id || `s-${i}-${Date.now()}`,
+          parameterName: s.parameterName || s.templateName || '',
+          registerType: s.registerType || 'Holding Register',
+          registerAddress: s.registerAddress?.toString() || '0',
+          slaveId: s.slaveId?.toString() || '1',
+          scalingFactor: s.scalingFactor?.toString() || '1',
+          modbusDataType: s.modbusDataType || 'ieeeFloat32CDAB',
+          dataType: 'PARAM_TYPE_FLOAT',
+          dataSize: 'PARAM_TYPE_U32_OR_FLOAT',
+        })))
       }
-    } else {
-      if (!tcpConfig.ipAddress || !tcpConfig.port || !tcpConfig.unitId) {
-        return { valid: false, message: '❌ Please fill all required TCP fields: IP Address, Port, Unit ID' }
+    } else if (config.type === 'tcp') {
+      setActiveTab('tcp')
+      const cfg = config.config || {}
+      setTcpConfig({
+        ipAddress: cfg.ipAddress || '',
+        port: cfg.port?.toString() || '502',
+        unitId: cfg.unitId?.toString() || '1',
+        pollingTimeout: cfg.pollingTimeout?.toString() || '1000',
+        publishFrequency: cfg.publishFrequency?.toString() || '10',
+        sleepTime: cfg.sleepTime?.toString() || '3',
+        connectionTimeout: cfg.connectionTimeout?.toString() || '5000',
+        retryCount: cfg.retryCount?.toString() || '3',
+        retryDelay: cfg.retryDelay?.toString() || '1000',
+        logLevel: cfg.logLevel || 'INFO',
+        gitUpdates: cfg.gitUpdates || false,
+      })
+      if (config.sensors?.length) {
+        setTcpSensors(config.sensors.map((s: any, i: number) => ({
+          id: s.id || `s-${i}-${Date.now()}`,
+          parameterName: s.parameterName || s.templateName || '',
+          registerType: s.registerType || 'Holding Register',
+          registerAddress: s.registerAddress?.toString() || '0',
+          slaveId: s.slaveId?.toString() || '1',
+          scalingFactor: s.scalingFactor?.toString() || '1',
+          modbusDataType: s.modbusDataType || 'ieeeFloat32CDAB',
+          dataType: 'PARAM_TYPE_FLOAT',
+          dataSize: 'PARAM_TYPE_U32_OR_FLOAT',
+        })))
       }
     }
+    showToast('✅ Existing config loaded', 'success')
+  }
 
+  const handleRetrieveConfig = async () => {
+    setRetrieving(true)
+    await fetchDeviceData()
+    setRetrieving(false)
+  }
+
+  const validateConfig = () => {
     const sensors = activeTab === 'rtu' ? rtuSensors : tcpSensors
-    if (sensors.length === 0) {
-      return { valid: false, message: '⚠️ Please add at least one sensor before submitting' }
+    if (sensors.length === 0) return { valid: false, message: 'Add at least one parameter' }
+    for (const sensor of sensors) {
+      if (!sensor.parameterName) return { valid: false, message: 'Parameter name required' }
+      if (!sensor.registerAddress) return { valid: false, message: `Register address required for ${sensor.parameterName}` }
     }
-
-    const emptySensor = sensors.find(s => !s.parameterName)
-    if (emptySensor) {
-      return { valid: false, message: '❌ All sensors must have a parameter name' }
-    }
-
+    if (activeTab === 'tcp' && !tcpConfig.ipAddress) return { valid: false, message: 'IP Address is required for TCP mode' }
     return { valid: true, message: '' }
   }
 
-  // 🔥 SUBMIT WITH WARNING FIRST
-  const handleSubmitConfigClick = () => {
+  const handleSubmitClick = async () => {
     const validation = validateConfig()
     if (!validation.valid) {
       showToast(validation.message, 'error')
       return
     }
-    
-    // Show warning modal
-    setShowWarning(true)
-  }
-
-  // 🔥 CONFIRM SUBMIT (After warning accepted)
-  // 🔥 REPLACE THIS FUNCTION IN YOUR PAGE
-
-// ========= UPDATED handleConfirmSubmit =========
-const handleConfirmSubmit = async () => {
-  setShowWarning(false)
-  
-  try {
-    if (!deviceId) {
-      showToast('Device ID is missing', 'error')
+    const isConnected = await checkEmqxStatus()
+    if (!isConnected) {
+      showToast('Device is not connected to EMQX', 'error')
       return
     }
+    setShowConfirmModal(true)
+  }
 
+  // SSE Streaming Submit
+  const handleConfirmSubmit = async () => {
+    setShowConfirmModal(false)
+    const sensors = activeTab === 'rtu' ? rtuSensors : tcpSensors
+
+    // Initialize progress
+    const initialSteps: ProgressStep[] = STEP_NAMES.map((name, i) => ({
+      step: i + 1,
+      name,
+      status: 'pending',
+    }))
+    
+    setProgressSteps(initialSteps)
+    setShowProgress(true)
+    setProgressComplete(false)
+    setProgressSuccess(false)
+    setProgressError(null)
     setSubmitting(true)
 
-    const config = activeTab === 'rtu' ? {
-      type: 'rtu',
-      config: {
-        baudRate: parseInt(rtuConfig.baudRate),
-        stopBits: parseInt(rtuConfig.stopBits),
-        parity: rtuConfig.parity === 'None' ? 0 : rtuConfig.parity === 'Even' ? 1 : 2,
-        wordLength: parseInt(rtuConfig.wordLength),
-        sleepTime: parseInt(rtuConfig.sleepTime),
-        firmwareVersion: rtuConfig.firmwareVersion
-      },
-      sensors: rtuSensors
-    } : {
-      type: 'tcp',
-      config: {
-        ipAddress: tcpConfig.ipAddress,
-        port: parseInt(tcpConfig.port),
-        unitId: parseInt(tcpConfig.unitId),
-        pollingTimeout: parseInt(tcpConfig.pollingTimeout),
-        publishFrequency: parseInt(tcpConfig.publishFrequency),
-        logLevel: tcpConfig.logLevel,
-        gitUpdates: tcpConfig.gitUpdates
-      },
-      sensors: tcpSensors
+    // Build payload based on active tab
+    const payload = {
+      type: activeTab,
+      config: activeTab === 'rtu' 
+        ? {
+            baudRate: parseInt(rtuConfig.baudRate),
+            stopBits: parseInt(rtuConfig.stopBits),
+            parity: rtuConfig.parity,
+            wordLength: parseInt(rtuConfig.wordLength),
+            sleepTime: parseInt(rtuConfig.sleepTime),
+          }
+        : {
+            // TCP Config - All Fields
+            ipAddress: tcpConfig.ipAddress,
+            port: parseInt(tcpConfig.port),
+            unitId: parseInt(tcpConfig.unitId),
+            pollingTimeout: parseInt(tcpConfig.pollingTimeout),
+            publishFrequency: parseInt(tcpConfig.publishFrequency),
+            sleepTime: parseInt(tcpConfig.sleepTime),
+            connectionTimeout: parseInt(tcpConfig.connectionTimeout),
+            retryCount: parseInt(tcpConfig.retryCount),
+            retryDelay: parseInt(tcpConfig.retryDelay),
+            logLevel: tcpConfig.logLevel,
+            gitUpdates: tcpConfig.gitUpdates,
+          },
+      sensors: sensors.map((s) => ({
+        parameterName: s.parameterName,
+        registerType: s.registerType,
+        registerAddress: s.registerAddress,
+        slaveId: s.slaveId,
+        scalingFactor: s.scalingFactor,
+        modbusDataType: s.modbusDataType,
+      })),
     }
 
-    console.log('📤 Submitting config:', config)
+    try {
+      const response = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/modbus`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'text/event-stream',
+        },
+        body: JSON.stringify(payload),
+        credentials: 'include',
+      })
 
-    // 🔥 SHOW PROGRESS MODAL
-    setShowProgress(true)
-    
-    // 🔥 INITIALIZE PROGRESS STEPS
-    const steps: ProgressStep[] = [
-      { step: 1, message: 'Validating configuration', status: 'in-progress' },
-      { step: 2, message: 'Preparing MQTT message', status: 'pending' },
-      { step: 3, message: 'Sending to gateway', status: 'pending' },
-      { step: 4, message: 'Device applying settings', status: 'pending' },
-      { step: 5, message: 'Restarting device', status: 'pending' }
-    ]
-    setProgressSteps(steps)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
 
-    // Step 1: Validation
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setProgressSteps(prev => prev.map((s, i) => i === 0 ? { ...s, status: 'completed' } : s))
+      const reader = response.body?.getReader()
+      const decoder = new TextDecoder()
 
-    // Step 2: Preparing
-    setProgressSteps(prev => prev.map((s, i) => i === 1 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 800))
-    setProgressSteps(prev => prev.map((s, i) => i === 1 ? { ...s, status: 'completed' } : s))
+      if (!reader) throw new Error('No response body')
 
-    // 🔥 MAKE API CALL WHILE SHOWING PROGRESS
-    const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/modbus`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config)
-    })
+      // Read SSE Stream
+      let buffer = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
 
-    // 🔥 CHECK IF API CALL FAILED
-    if (!res.ok) {
-      const error = await res.json()
-      
-      // Mark step 3 as failed
-      setProgressSteps(prev => prev.map((s, i) => i === 2 ? { ...s, status: 'failed' } : s))
-      
-      // Wait 1 second, then close modal
-      await new Promise(resolve => setTimeout(resolve, 1000))
-      setShowProgress(false)
-      
-      // Now show error toast AFTER modal is closed
-      showToast(`❌ Failed: ${error.error || 'Failed to save configuration'}`, 'error')
-      setSubmitting(false)
-      return
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n\n')
+        buffer = lines.pop() || ''
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            try {
+              const event = JSON.parse(line.replace('data: ', ''))
+
+              if (event.complete) {
+                setProgressComplete(true)
+                setProgressSuccess(event.success)
+                if (!event.success) setProgressError(event.message)
+
+                setTimeout(() => {
+                  setShowProgress(false)
+                  setSubmitting(false)
+                  if (event.success) {
+                    showToast('✅ Configuration sent successfully!', 'success')
+                    fetchDeviceData()
+                  } else {
+                    showToast(`❌ ${event.message}`, 'error')
+                  }
+                }, 2000)
+              } else {
+                // Live step update
+                setProgressSteps((prev) =>
+                  prev.map((s) => (s.step === event.step ? { ...s, status: event.status } : s))
+                )
+              }
+            } catch (e) {
+              console.error('SSE parse error:', e)
+            }
+          }
+        }
+      }
+    } catch (error: any) {
+      console.error('SSE Error:', error)
+      setProgressSteps((prev) =>
+        prev.map((s) => (s.status === 'pending' || s.status === 'in-progress' ? { ...s, status: 'failed' } : s))
+      )
+      setProgressComplete(true)
+      setProgressSuccess(false)
+      setProgressError(error.message)
+
+      setTimeout(() => {
+        setShowProgress(false)
+        setSubmitting(false)
+        showToast(`❌ ${error.message}`, 'error')
+      }, 2000)
     }
-
-    // 🔥 API SUCCESS - CONTINUE PROGRESS
-    const data = await res.json()
-    console.log('✅ Config saved:', data)
-
-    // Step 3: Sending to gateway
-    setProgressSteps(prev => prev.map((s, i) => i === 2 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setProgressSteps(prev => prev.map((s, i) => i === 2 ? { ...s, status: 'completed' } : s))
-
-    // Step 4: Device applying settings
-    setProgressSteps(prev => prev.map((s, i) => i === 3 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 1500))
-    setProgressSteps(prev => prev.map((s, i) => i === 3 ? { ...s, status: 'completed' } : s))
-
-    // Step 5: Restarting device
-    setProgressSteps(prev => prev.map((s, i) => i === 4 ? { ...s, status: 'in-progress' } : s))
-    await new Promise(resolve => setTimeout(resolve, 1500))
-    setProgressSteps(prev => prev.map((s, i) => i === 4 ? { ...s, status: 'completed' } : s))
-
-    // 🔥 WAIT BEFORE CLOSING MODAL
-    await new Promise(resolve => setTimeout(resolve, 1000))
-    setShowProgress(false)
-
-    // 🔥 NOW SHOW SUCCESS TOAST (AFTER MODAL CLOSED)
-    showToast(
-      `✅ ${activeTab.toUpperCase()} configuration saved successfully!\n🔄 Ready to sync with gateway: ${data.mqttTopic}`, 
-      'success'
-    )
-
-  } catch (error) {
-    console.error('Error submitting config:', error)
-    
-    // Mark last attempted step as failed
-    setProgressSteps(prev => prev.map((s, i) => i === 2 ? { ...s, status: 'failed' } : s))
-    
-    // Wait 1 second, then close modal
-    setTimeout(() => {
-      setShowProgress(false)
-      // Show error toast after modal closes
-      showToast(`❌ Failed to save configuration: ${error}`, 'error')
-    }, 1000)
-    
-  } finally {
-    setSubmitting(false)
   }
-}
-
 
   if (!deviceId || deviceId === 'Device_Provision') {
     return (
-      <div style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'linear-gradient(135deg, #daddeeff 0%, #a991c2ff 100%)',
-        padding: '20px'
-      }}>
-        <div style={{
-          background: 'white',
-          padding: '40px',
-          borderRadius: '15px',
-          boxShadow: '0 10px 30px rgba(0,0,0,0.1)',
-          textAlign: 'center',
-          maxWidth: '400px'
-        }}>
-          <h2 style={{ fontSize: '24px', fontWeight: '700', color: '#ef4444', marginBottom: '15px' }}>
-            ❌ Invalid Device ID
-          </h2>
-          <p style={{ fontSize: '16px', color: '#666', marginBottom: '20px' }}>
-            Please navigate to a device from the Device Provision list first.
-          </p>
-          <button
-            onClick={() => window.history.back()}
-            style={{
-              padding: '12px 30px',
-              background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-              color: 'white',
-              border: 'none',
-              borderRadius: '8px',
-              fontSize: '15px',
-              fontWeight: '600',
-              cursor: 'pointer'
-            }}
-          >
-            ← Go Back
-          </button>
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#f3f4f6' }}>
+        <div style={{ background: 'white', padding: '40px', borderRadius: '12px', textAlign: 'center' }}>
+          <h2 style={{ color: '#dc2626' }}>Invalid Device ID</h2>
+          <button onClick={() => window.history.back()} style={{ marginTop: '20px', padding: '10px 20px', background: '#3b82f6', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer' }}>Go Back</button>
         </div>
       </div>
     )
   }
 
+  const emqxConnected = deviceInfo?.emqxConnected ?? false
+
   return (
-    <div style={{
-      minHeight: '100vh',
-      background: 'linear-gradient(135deg, #daddeeff 0%, #a991c2ff 100%)',
-      padding: '30px'
-    }}>
-      {/* 🔥 WARNING MODAL */}
-      {showWarning && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          background: 'rgba(0,0,0,0.5)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 2000
-        }}>
-          <div style={{
-            background: 'white',
-            borderRadius: '15px',
-            padding: '40px',
-            maxWidth: '500px',
-            boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
-            animation: 'scaleIn 0.3s ease-out'
-          }}>
-            <div style={{ textAlign: 'center', marginBottom: '30px' }}>
-              <div style={{
-                fontSize: '60px',
-                marginBottom: '15px'
-              }}>⚠️</div>
-              <h2 style={{
-                fontSize: '24px',
-                fontWeight: '700',
-                color: '#333',
-                marginBottom: '10px'
-              }}>
-                Permanent Data Update
-              </h2>
-              <p style={{
-                fontSize: '14px',
-                color: '#666',
-                lineHeight: '1.6'
-              }}>
-                This action will permanently update all existing configuration data on your device. 
-                Once submitted, the previous settings will be replaced completely.
-              </p>
-            </div>
-
-            <div style={{
-              background: '#fff3cd',
-              border: '1px solid #ffc107',
-              borderRadius: '8px',
-              padding: '15px',
-              marginBottom: '25px'
-            }}>
-              <p style={{
-                fontSize: '13px',
-                color: '#856404',
-                fontWeight: '600',
-                margin: '0'
-              }}>
-                🔔 This change cannot be easily reverted. Please double-check all settings before confirming.
-              </p>
-            </div>
-
-            <div style={{
-              display: 'flex',
-              gap: '15px'
-            }}>
-              <button
-                onClick={() => setShowWarning(false)}
-                style={{
-                  flex: 1,
-                  padding: '12px',
-                  background: '#e0e0e0',
-                  color: '#333',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '15px',
-                  fontWeight: '600',
-                  cursor: 'pointer',
-                  transition: 'all 0.3s ease'
-                }}
-                onMouseOver={(e) => (e.currentTarget.style.background = '#d0d0d0')}
-                onMouseOut={(e) => (e.currentTarget.style.background = '#e0e0e0')}
-              >
-                ✖️ Cancel
-              </button>
-              <button
-                onClick={handleConfirmSubmit}
-                style={{
-                  flex: 1,
-                  padding: '12px',
-                  background: 'linear-gradient(135deg, #ff416c, #ff4b2b)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '15px',
-                  fontWeight: '600',
-                  cursor: 'pointer',
-                  boxShadow: '0 5px 15px rgba(255, 65, 108, 0.4)',
-                  transition: 'all 0.3s ease'
-                }}
-                onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-              >
-                ✅ Confirm & Update
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 🔥 PROGRESS MODAL */}
+    <div style={{ minHeight: '100vh', background: '#f1f5f9', padding: '24px' }}>
+      
+      {/* Progress Modal */}
       {showProgress && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          background: 'rgba(0,0,0,0.7)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 2001
-        }}>
-          <div style={{
-            background: 'white',
-            borderRadius: '15px',
-            padding: '40px',
-            maxWidth: '450px',
-            boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
-            animation: 'scaleIn 0.3s ease-out'
-          }}>
-            <h2 style={{
-              fontSize: '20px',
-              fontWeight: '700',
-              color: '#333',
-              marginBottom: '30px',
-              textAlign: 'center'
-            }}>
-              📊 Modbus Config in Progress
-            </h2>
-
-            {/* PROGRESS STEPS */}
-            <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
-              {progressSteps.map((step, idx) => (
-                <div key={idx} style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  marginBottom: '20px',
-                  position: 'relative'
-                }}>
-                  {/* CIRCLE */}
-                  <div style={{
-                    width: '40px',
-                    height: '40px',
-                    borderRadius: '50%',
-                    background:
-                      step.status === 'completed' ? 'linear-gradient(135deg, #667eea, #764ba2)' :
-                      step.status === 'failed' ? '#ef4444' :
-                      step.status === 'in-progress' ? '#3b82f6' :
-                      '#e0e0e0',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: step.status === 'pending' ? '#999' : 'white',
-                    fontWeight: '700',
-                    fontSize: '18px',
-                    flexShrink: 0,
-                    marginRight: '15px'
-                  }}>
-                    {step.status === 'completed' && '✓'}
-                    {step.status === 'failed' && '✕'}
-                    {step.status === 'in-progress' && '⏳'}
-                    {step.status === 'pending' && step.step}
-                  </div>
-
-                  {/* TEXT */}
-                  <div style={{ flex: 1, paddingTop: '8px' }}>
-                    <p style={{
-                      fontSize: '14px',
-                      fontWeight: step.status === 'completed' ? '600' : '500',
-                      color: step.status === 'failed' ? '#ef4444' : '#333',
-                      margin: '0'
-                    }}>
-                      {step.message}
-                    </p>
-                  </div>
-
-                  {/* LINE */}
-                  {idx < progressSteps.length - 1 && (
-                    <div style={{
-                      position: 'absolute',
-                      left: '19px',
-                      top: '40px',
-                      width: '2px',
-                      height: '20px',
-                      background:
-                        step.status === 'completed' ? 'linear-gradient(135deg, #667eea, #764ba2)' :
-                        step.status === 'failed' ? '#ef4444' :
-                        '#e0e0e0'
-                    }} />
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <ModbusProgressModal
+          steps={progressSteps}
+          complete={progressComplete}
+          success={progressSuccess}
+          error={progressError}
+          modbusType={activeTab}
+          deviceName={deviceInfo?.deviceName || ''}
+        />
       )}
 
-      {/* Toast */}
-      {toast.show && (
-        <div style={{
-          position: 'fixed',
-          top: '20px',
-          right: '20px',
-          background: toast.type === 'success' 
-            ? 'linear-gradient(135deg, #00b09b, #96c93d)' 
-            : 'linear-gradient(135deg, #ff416c, #ff4b2b)',
-          color: 'white',
-          padding: '15px 25px',
-          borderRadius: '10px',
-          boxShadow: '0 10px 40px rgba(0,0,0,0.3)',
-          zIndex: 1000,
-          animation: 'slideInRight 0.5s ease-out',
-          fontWeight: '500',
-          whiteSpace: 'pre-line',
-          maxWidth: '400px'
-        }}>
-          {toast.message}
-        </div>
+      {/* Confirm Modal */}
+      {showConfirmModal && (
+        <ConfirmModal
+          onClose={() => setShowConfirmModal(false)}
+          onConfirm={handleConfirmSubmit}
+          sensors={activeTab === 'rtu' ? rtuSensors : tcpSensors}
+          deviceName={deviceInfo?.deviceName || ''}
+          modbusType={activeTab}
+        />
       )}
+      
+      {toast.show && <ToastNotification message={toast.message} type={toast.type} />}
 
       <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
-        {/* Header */}
-        <div style={{
-          background: 'white',
-          borderRadius: '15px',
-          padding: '30px',
-          marginBottom: '25px',
-          boxShadow: '0 10px 30px rgba(0,0,0,0.1)'
-        }}>
-          <h1 style={{
-            fontSize: '28px',
-            fontWeight: '700',
-            background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-            WebkitBackgroundClip: 'text',
-            WebkitTextFillColor: 'transparent',
-            marginBottom: '25px'
-          }}>
-            ⚙️ Modbus Configuration
-          </h1>
-
-          {/* Device Info */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-            gap: '20px',
-            marginBottom: '25px'
-          }}>
+        {/* Header Card */}
+        <div style={{ background: 'white', borderRadius: '16px', padding: '28px', marginBottom: '24px', boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
             <div>
-              <label style={{ fontSize: '14px', color: '#666', fontWeight: '600', display: 'block', marginBottom: '8px' }}>
-                📱 IMEI Number
-              </label>
-              <input
-                value={loading ? 'Loading...' : (deviceInfo?.imeiNumber || 'N/A')}
-                disabled
-                style={{
-                  width: '100%',
-                  padding: '12px',
-                  border: '2px solid #e0e0e0',
-                  borderRadius: '8px',
-                  background: '#f5f5f5',
-                  fontSize: '14px',
-                  fontWeight: '600',
-                  color: '#333'
-                }}
-              />
+              <h1 style={{ fontSize: '26px', fontWeight: '700', color: '#0f172a', margin: '0 0 4px 0' }}>
+                ⚙️ Modbus Configuration
+              </h1>
+              <p style={{ fontSize: '14px', color: '#64748b', margin: 0 }}>Configure RTU or TCP Modbus settings for remote device</p>
             </div>
-
-            <div>
-              <label style={{ fontSize: '14px', color: '#666', fontWeight: '600', display: 'block', marginBottom: '8px' }}>
-                🔧 Device Name
-              </label>
-              <input
-                value={loading ? 'Loading...' : (deviceInfo?.deviceName || 'N/A')}
-                disabled
-                style={{
-                  width: '100%',
-                  padding: '12px',
-                  border: '2px solid #e0e0e0',
-                  borderRadius: '8px',
-                  background: '#f5f5f5',
-                  fontSize: '14px',
-                  fontWeight: '600',
-                  color: '#333'
-                }}
-              />
+            <div style={{ 
+              padding: '8px 16px', 
+              borderRadius: '24px', 
+              fontSize: '14px', 
+              fontWeight: '600', 
+              background: emqxConnected ? 'linear-gradient(135deg, #dcfce7, #bbf7d0)' : 'linear-gradient(135deg, #fee2e2, #fecaca)', 
+              color: emqxConnected ? '#166534' : '#991b1b',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              border: `2px solid ${emqxConnected ? '#86efac' : '#fca5a5'}`
+            }}>
+              <span style={{ 
+                width: '10px', 
+                height: '10px', 
+                borderRadius: '50%', 
+                background: emqxConnected ? '#22c55e' : '#ef4444',
+                boxShadow: emqxConnected ? '0 0 8px #22c55e' : '0 0 8px #ef4444'
+              }} />
+              EMQX {emqxConnected ? 'Online' : 'Offline'}
             </div>
           </div>
 
-          {/* Actions */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px' }}>
-            <span style={{
-              fontSize: '14px',
-              color: '#666',
-              fontWeight: '500'
-            }}>
-              📅 Last data: <strong>{loading ? 'Loading...' : (deviceInfo?.lastDataAt || 'N/A')}</strong>
-              {configRetrieved && <span style={{ marginLeft: '20px', color: '#00b09b', fontWeight: '700' }}>✅ Config Retrieved</span>}
-            </span>
+          {/* Device Info Grid */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+            <InfoCard icon="📱" label="IMEI Number" value={loading ? '...' : deviceInfo?.imeiNumber || 'N/A'} />
+            <InfoCard icon="🔧" label="Device Name" value={loading ? '...' : deviceInfo?.deviceName || 'N/A'} />
+            <InfoCard icon="📋" label="Template" value={loading ? '...' : deviceInfo?.templateName || 'N/A'} color="#3b82f6" />
+            <InfoCard icon="🎯" label="Solution" value={loading ? '...' : deviceInfo?.solutionName || 'N/A'} color="#8b5cf6" />
+          </div>
 
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          {/* Action Buttons */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <p style={{ fontSize: '13px', color: '#64748b', margin: 0 }}>
+              📅 Last Data: <strong style={{ color: '#0f172a' }}>{deviceInfo?.lastDataAt || 'N/A'}</strong>
+            </p>
+            <div style={{ display: 'flex', gap: '12px' }}>
               <button 
-                onClick={fetchSavedConfig}
+                onClick={handleRetrieveConfig} 
                 disabled={retrieving || loading}
-                style={{
-                  padding: '12px 30px',
-                  background: retrieving || loading ? '#cccccc' : 'linear-gradient(135deg, #667eea, #764ba2)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '15px',
-                  fontWeight: '600',
-                  cursor: retrieving || loading ? 'not-allowed' : 'pointer',
-                  boxShadow: retrieving || loading ? 'none' : '0 5px 15px rgba(102, 126, 234, 0.4)',
-                  transition: 'all 0.3s ease'
+                style={{ 
+                  padding: '12px 24px', 
+                  background: 'white', 
+                  color: '#374151', 
+                  border: '2px solid #e5e7eb', 
+                  borderRadius: '10px', 
+                  fontSize: '14px', 
+                  fontWeight: '600', 
+                  cursor: retrieving ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  transition: 'all 0.2s'
                 }}
-                onMouseOver={(e) => !retrieving && !loading && (e.currentTarget.style.transform = 'translateY(-2px)')}
-                onMouseOut={(e) => !retrieving && !loading && (e.currentTarget.style.transform = 'translateY(0)')}
               >
-                {retrieving ? '⏳ Retrieving...' : '📥 Retrieve Config'}
+                {retrieving ? '⏳' : '📥'} {retrieving ? 'Loading...' : 'Retrieve Config'}
               </button>
-
               <button 
-                onClick={handleSubmitConfigClick}
-                disabled={submitting || loading}
-                style={{
-                  padding: '12px 30px',
-                  background: submitting || loading ? '#cccccc' : 'linear-gradient(135deg, #00b09b, #96c93d)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '8px',
-                  fontSize: '15px',
-                  fontWeight: '600',
-                  cursor: submitting || loading ? 'not-allowed' : 'pointer',
-                  boxShadow: submitting || loading ? 'none' : '0 5px 15px rgba(0, 176, 155, 0.4)',
-                  transition: 'all 0.3s ease'
+                onClick={handleSubmitClick} 
+                disabled={submitting || loading || !emqxConnected}
+                style={{ 
+                  padding: '12px 24px', 
+                  background: submitting || !emqxConnected ? '#94a3b8' : 'linear-gradient(135deg, #3b82f6, #1d4ed8)', 
+                  color: 'white', 
+                  border: 'none', 
+                  borderRadius: '10px', 
+                  fontSize: '14px', 
+                  fontWeight: '600', 
+                  cursor: submitting || !emqxConnected ? 'not-allowed' : 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  boxShadow: submitting || !emqxConnected ? 'none' : '0 4px 12px rgba(59, 130, 246, 0.4)',
+                  transition: 'all 0.2s'
                 }}
-                onMouseOver={(e) => !submitting && !loading && (e.currentTarget.style.transform = 'translateY(-2px)')}
-                onMouseOut={(e) => !submitting && !loading && (e.currentTarget.style.transform = 'translateY(0)')}
               >
-                {submitting ? '⏳ Saving...' : '✅ Submit Configuration'}
+                🚀 {submitting ? 'Processing...' : 'Submit & Send'}
               </button>
             </div>
           </div>
         </div>
 
         {/* Tabs */}
-        <div style={{
-          background: 'white',
-          borderRadius: '15px',
-          overflow: 'hidden',
-          boxShadow: '0 10px 30px rgba(0,0,0,0.1)'
-        }}>
-          <div style={{
-            display: 'flex',
-            borderBottom: '2px solid #f0f0f0'
-          }}>
-            <button
-              onClick={() => setActiveTab('rtu')}
-              style={{
-                flex: 1,
-                padding: '20px',
-                fontSize: '16px',
-                fontWeight: '600',
-                border: 'none',
-                background: activeTab === 'rtu' ? 'linear-gradient(135deg, #7b86b9ff 0%, #8461a7ff 100%)' : 'transparent',
-                color: activeTab === 'rtu' ? 'white' : '#666',
-                cursor: 'pointer',
-                transition: 'all 0.3s ease'
-              }}
-            >
-              📡 Modbus RTU
-            </button>
-
-            <button
-              onClick={() => setActiveTab('tcp')}
-              style={{
-                flex: 1,
-                padding: '20px',
-                fontSize: '16px',
-                fontWeight: '600',
-                border: 'none',
-                background: activeTab === 'tcp' ? 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)' : 'transparent',
-                color: activeTab === 'tcp' ? 'white' : '#666',
-                cursor: 'pointer',
-                transition: 'all 0.3s ease'
-              }}
-            >
-              🌐 Modbus TCP
-            </button>
+        <div style={{ background: 'white', borderRadius: '16px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
+          <div style={{ display: 'flex', borderBottom: '2px solid #f1f5f9' }}>
+            <TabButton 
+              active={activeTab === 'rtu'} 
+              onClick={() => setActiveTab('rtu')} 
+              icon="📡" 
+              text="Modbus RTU" 
+              subtitle="Serial Communication"
+            />
+            <TabButton 
+              active={activeTab === 'tcp'} 
+              onClick={() => setActiveTab('tcp')} 
+              icon="🌐" 
+              text="Modbus TCP" 
+              subtitle="Network Communication"
+            />
           </div>
-
-          {/* Tab Content */}
-          <div style={{ padding: '30px' }}>
-            {activeTab === 'rtu' && (
-              <ModbusRTUTab 
+          <div style={{ padding: '28px' }}>
+            {activeTab === 'rtu' ? (
+              <RTUConfigTab 
                 showToast={showToast} 
-                deviceInfo={deviceInfo}
-                config={rtuConfig}
-                setConfig={setRtuConfig}
-                sensors={rtuSensors}
-                setSensors={setRtuSensors}
+                deviceInfo={deviceInfo} 
+                config={rtuConfig} 
+                setConfig={setRtuConfig} 
+                sensors={rtuSensors} 
+                setSensors={setRtuSensors} 
                 editingSensorId={editingSensorId}
                 editingSensor={editingSensor}
                 setEditingSensorId={setEditingSensorId}
                 setEditingSensor={setEditingSensor}
               />
-            )}
-            {activeTab === 'tcp' && (
-              <ModbusTCPTab 
+            ) : (
+              <TCPConfigTab 
                 showToast={showToast} 
-                deviceInfo={deviceInfo}
-                config={tcpConfig}
-                setConfig={setTcpConfig}
-                sensors={tcpSensors}
+                deviceInfo={deviceInfo} 
+                config={tcpConfig} 
+                setConfig={setTcpConfig} 
+                sensors={tcpSensors} 
                 setSensors={setTcpSensors}
                 editingSensorId={editingSensorId}
                 editingSensor={editingSensor}
@@ -1009,942 +614,708 @@ const handleConfirmSubmit = async () => {
         </div>
       </div>
 
-      <style jsx>{`
-        @keyframes slideInRight {
-          from {
-            transform: translateX(100%);
-            opacity: 0;
-          }
-          to {
-            transform: translateX(0);
-            opacity: 1;
-          }
+      <style jsx global>{`
+        @keyframes spin {
+          from { transform: rotate(0deg); }
+          to { transform: rotate(360deg); }
         }
-        @keyframes scaleIn {
-          from {
-            transform: scale(0.95);
-            opacity: 0;
-          }
-          to {
-            transform: scale(1);
-            opacity: 1;
-          }
+        @keyframes fadeIn {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes slideUp {
+          from { opacity: 0; transform: translateY(20px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes pulse {
+          0%, 100% { opacity: 1; }
+          50% { opacity: 0.6; }
+        }
+        @keyframes progressLine {
+          from { width: 0%; }
+          to { width: 100%; }
         }
       `}</style>
     </div>
   )
 }
 
-/* ================================================= */
-/* ================= RTU TAB ======================= */
-/* ================================================= */
-
-function ModbusRTUTab({ 
-  showToast, 
-  deviceInfo,
-  config,
-  setConfig,
-  sensors,
-  setSensors,
-  editingSensorId,
-  editingSensor,
-  setEditingSensorId,
-  setEditingSensor
-}: { 
-  showToast: (msg: string, type: 'success' | 'error') => void
-  deviceInfo: DeviceInfo | null
-  config: RTUConfig
-  setConfig: (config: RTUConfig) => void
-  sensors: SensorRow[]
-  setSensors: (sensors: SensorRow[]) => void
-  editingSensorId: string | null
-  editingSensor: Partial<SensorRow> | null
-  setEditingSensorId: (id: string | null) => void
-  setEditingSensor: (sensor: Partial<SensorRow> | null) => void
+// ==========================================
+// MODBUS PROGRESS MODAL - Professional UI
+// ==========================================
+function ModbusProgressModal({ steps, complete, success, error, modbusType, deviceName }: {
+  steps: ProgressStep[]
+  complete: boolean
+  success: boolean
+  error: string | null
+  modbusType: string
+  deviceName: string
 }) {
-  const [currentSensor, setCurrentSensor] = useState<Partial<SensorRow>>({})
+  const completedCount = steps.filter(s => s.status === 'completed').length
+  const progress = (completedCount / steps.length) * 100
 
-  const addSensor = () => {
-    if (!currentSensor.parameterName) {
-      showToast('❌ Please fill parameter name', 'error')
-      return
-    }
-
-    const newSensor: SensorRow = {
-      id: Date.now().toString(),
-      parameterName: currentSensor.parameterName || '',
-      registerType: currentSensor.registerType || 'Holding Register',
-      registerAddress: currentSensor.registerAddress || '0',
-      slaveId: currentSensor.slaveId || '1',
-      scalingFactor: currentSensor.scalingFactor || '1',
-      modbusDataType: currentSensor.modbusDataType || 'int16SignedAB',
-      dataType: currentSensor.dataType || 'PARAM_TYPE_I16',
-      dataSize: currentSensor.dataSize || '2'
-    }
-
-    setSensors([...sensors, newSensor])
-    setCurrentSensor({})
-    showToast('✅ Sensor added successfully!', 'success')
-  }
-
-  const editSensor = (sensor: SensorRow) => {
-    setEditingSensorId(sensor.id)
-    setEditingSensor(sensor)
-  }
-
-  const saveEditedSensor = () => {
-    if (!editingSensor?.parameterName) {
-      showToast('❌ Please fill parameter name', 'error')
-      return
-    }
-
-    const updatedSensors = sensors.map(s => 
-      s.id === editingSensorId ? { ...s, ...editingSensor } as SensorRow : s
-    )
-    setSensors(updatedSensors)
-    setEditingSensorId(null)
-    setEditingSensor(null)
-    showToast('✏️ Sensor updated successfully!', 'success')
-  }
-
-  const cancelEdit = () => {
-    setEditingSensorId(null)
-    setEditingSensor(null)
-  }
-
-  const deleteSensor = (id: string) => {
-    setSensors(sensors.filter(s => s.id !== id))
-    showToast('🗑️ Sensor removed', 'success')
-  }
-
-  return (
-    <>
-      <TwoColumnLayout
-        leftTitle="Modbus RTU Configuration"
-        rightTitle="Add Sensor"
-        leftContent={
-          <>
-            <FormSelect 
-              label="⚡ Baud Rate"
-              value={config.baudRate}
-              onChange={(e) => setConfig({...config, baudRate: e.target.value})}
-            >
-              <option>9600</option>
-              <option>19200</option>
-              <option>38400</option>
-              <option>57600</option>
-              <option>115200</option>
-            </FormSelect>
-
-            <FormSelect 
-              label="⏹️ Stop Bits"
-              value={config.stopBits}
-              onChange={(e) => setConfig({...config, stopBits: e.target.value})}
-            >
-              <option>1</option>
-              <option>2</option>
-            </FormSelect>
-
-            <FormSelect 
-              label="🔒 Parity"
-              value={config.parity}
-              onChange={(e) => setConfig({...config, parity: e.target.value})}
-            >
-              <option>None</option>
-              <option>Even</option>
-              <option>Odd</option>
-            </FormSelect>
-
-            <FormSelect 
-              label="📏 Word Length"
-              value={config.wordLength}
-              onChange={(e) => setConfig({...config, wordLength: e.target.value})}
-            >
-              <option>8</option>
-              <option>7</option>
-            </FormSelect>
-
-            <FormInput 
-              label="⏱️ Sleep Time (Seconds)" 
-              placeholder="60"
-              value={config.sleepTime}
-              onChange={(e) => setConfig({...config, sleepTime: e.target.value})}
-            />
-
-            <FormInput 
-              label="📦 Firmware Version" 
-              placeholder="e.g., Network4.0"
-              value={config.firmwareVersion}
-              onChange={(e) => setConfig({...config, firmwareVersion: e.target.value})}
-              disabled={true}
-            />
-          </>
-        }
-        rightContent={
-          <>
-            {editingSensorId ? (
-              <>
-                <h3 style={{ gridColumn: 'span 2', color: '#667eea', fontWeight: '700', marginBottom: '10px' }}>
-                  ✏️ Editing Sensor
-                </h3>
-                <FormSelect
-                  label="📌 Parameter Name *"
-                  value={editingSensor?.parameterName || ''}
-                  onChange={(e) => setEditingSensor({...editingSensor, parameterName: e.target.value})}
-                >
-                  <option value="">-- Select Parameter --</option>
-                  {deviceInfo?.parameters?.map((param: string) => (
-                    <option key={param} value={param}>{param}</option>
-                  ))}
-                </FormSelect>
-
-                <FormSelect 
-                  label="📋 Register Type"
-                  value={editingSensor?.registerType || 'Holding Register'}
-                  onChange={(e) => setEditingSensor({...editingSensor, registerType: e.target.value})}
-                >
-                  <option>Holding Register</option>
-                  <option>Input Register</option>
-                  <option>Coil Status</option>
-                  <option>Discrete Input</option>
-                </FormSelect>
-
-                <FormInput 
-                  label="📍 Register Address" 
-                  placeholder="0-65535"
-                  value={editingSensor?.registerAddress || ''}
-                  onChange={(e) => setEditingSensor({...editingSensor, registerAddress: e.target.value})}
-                />
-                
-                <FormInput 
-                  label="🆔 Slave ID" 
-                  placeholder="1-247"
-                  value={editingSensor?.slaveId || '1'}
-                  onChange={(e) => setEditingSensor({...editingSensor, slaveId: e.target.value})}
-                />
-
-                <FormInput 
-                  label="⚖️ Scaling Factor"
-                  placeholder="1.0"
-                  value={editingSensor?.scalingFactor || '1'}
-                  onChange={(e) => setEditingSensor({...editingSensor, scalingFactor: e.target.value})}
-                />
-
-                <FormSelect 
-                  label="🔢 Modbus Data Type"
-                  value={editingSensor?.modbusDataType || ''}
-                  onChange={(e) => setEditingSensor({...editingSensor, modbusDataType: e.target.value})}
-                >
-                  <option value="">Select Type</option>
-                  {MODBUS_DATA_TYPES.map(type => (
-                    <option key={type.value} value={type.value}>{type.label}</option>
-                  ))}
-                </FormSelect>
-
-                <div style={{ gridColumn: 'span 2', display: 'flex', gap: '10px', marginTop: '15px' }}>
-                  <button
-                    onClick={saveEditedSensor}
-                    style={{
-                      flex: 1,
-                      padding: '12px',
-                      background: 'linear-gradient(135deg, #00b09b, #96c93d)',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: '8px',
-                      fontSize: '15px',
-                      fontWeight: '600',
-                      cursor: 'pointer',
-                      boxShadow: '0 5px 15px rgba(0, 176, 155, 0.4)',
-                      transition: 'all 0.3s ease'
-                    }}
-                    onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                    onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-                  >
-                    ✅ Save
-                  </button>
-                  <button
-                    onClick={cancelEdit}
-                    style={{
-                      flex: 1,
-                      padding: '12px',
-                      background: '#cccccc',
-                      color: '#666',
-                      border: 'none',
-                      borderRadius: '8px',
-                      fontSize: '15px',
-                      fontWeight: '600',
-                      cursor: 'pointer',
-                      transition: 'all 0.3s ease'
-                    }}
-                    onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                    onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-                  >
-                    ✖️ Cancel
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <FormSelect
-                  label="📌 Parameter Name *"
-                  value={currentSensor.parameterName || ''}
-                  onChange={(e) => setCurrentSensor({...currentSensor, parameterName: e.target.value})}
-                >
-                  <option value="">-- Select Parameter --</option>
-                  {deviceInfo?.parameters?.map((param: string) => (
-                    <option key={param} value={param}>{param}</option>
-                  ))}
-                </FormSelect>
-
-                <FormSelect 
-                  label="📋 Register Type"
-                  value={currentSensor.registerType || 'Holding Register'}
-                  onChange={(e) => setCurrentSensor({...currentSensor, registerType: e.target.value})}
-                >
-                  <option>Holding Register</option>
-                  <option>Input Register</option>
-                  <option>Coil Status</option>
-                  <option>Discrete Input</option>
-                </FormSelect>
-
-                <FormInput 
-                  label="📍 Register Address" 
-                  placeholder="0-65535"
-                  value={currentSensor.registerAddress || ''}
-                  onChange={(e) => setCurrentSensor({...currentSensor, registerAddress: e.target.value})}
-                />
-                
-                <FormInput 
-                  label="🆔 Slave ID" 
-                  placeholder="1-247"
-                  value={currentSensor.slaveId || '1'}
-                  onChange={(e) => setCurrentSensor({...currentSensor, slaveId: e.target.value})}
-                />
-
-                <FormInput 
-                  label="⚖️ Scaling Factor"
-                  placeholder="1.0"
-                  value={currentSensor.scalingFactor || '1'}
-                  onChange={(e) => setCurrentSensor({...currentSensor, scalingFactor: e.target.value})}
-                />
-
-                <FormSelect 
-                  label="🔢 Modbus Data Type"
-                  value={currentSensor.modbusDataType || ''}
-                  onChange={(e) => setCurrentSensor({...currentSensor, modbusDataType: e.target.value})}
-                >
-                  <option value="">Select Type</option>
-                  {MODBUS_DATA_TYPES.map(type => (
-                    <option key={type.value} value={type.value}>{type.label}</option>
-                  ))}
-                </FormSelect>
-
-                <div style={{ gridColumn: 'span 2', marginTop: '15px' }}>
-                  <button
-                    onClick={addSensor}
-                    style={{
-                      width: '100%',
-                      padding: '12px',
-                      background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: '8px',
-                      fontSize: '15px',
-                      fontWeight: '600',
-                      cursor: 'pointer',
-                      boxShadow: '0 5px 15px rgba(102, 126, 234, 0.4)',
-                      transition: 'all 0.3s ease'
-                    }}
-                    onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                    onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-                  >
-                    ➕ Add Sensor
-                  </button>
-                </div>
-              </>
-            )}
-          </>
-        }
-      />
-
-      <SummaryTable 
-        sensors={sensors}
-        onEdit={editSensor}
-        onDelete={deleteSensor}
-      />
-    </>
-  )
-}
-
-/* ================================================= */
-/* ================= TCP TAB ======================= */
-/* ================================================= */
-
-function ModbusTCPTab({ 
-  showToast, 
-  deviceInfo,
-  config,
-  setConfig,
-  sensors,
-  setSensors,
-  editingSensorId,
-  editingSensor,
-  setEditingSensorId,
-  setEditingSensor
-}: { 
-  showToast: (msg: string, type: 'success' | 'error') => void
-  deviceInfo: DeviceInfo | null
-  config: TCPConfig
-  setConfig: (config: TCPConfig) => void
-  sensors: SensorRow[]
-  setSensors: (sensors: SensorRow[]) => void
-  editingSensorId: string | null
-  editingSensor: Partial<SensorRow> | null
-  setEditingSensorId: (id: string | null) => void
-  setEditingSensor: (sensor: Partial<SensorRow> | null) => void
-}) {
-  const [currentSensor, setCurrentSensor] = useState<Partial<SensorRow>>({})
-
-  const addSensor = () => {
-    if (!currentSensor.parameterName) {
-      showToast('❌ Please fill parameter name', 'error')
-      return
-    }
-
-    const newSensor: SensorRow = {
-      id: Date.now().toString(),
-      parameterName: currentSensor.parameterName || '',
-      registerType: currentSensor.registerType || 'Holding Register',
-      registerAddress: currentSensor.registerAddress || '0',
-      slaveId: currentSensor.slaveId || '1',
-      scalingFactor: currentSensor.scalingFactor || '1',
-      modbusDataType: currentSensor.modbusDataType || 'int16SignedAB',
-      dataType: currentSensor.dataType || 'PARAM_TYPE_I16',
-      dataSize: currentSensor.dataSize || '2'
-    }
-
-    setSensors([...sensors, newSensor])
-    setCurrentSensor({})
-    showToast('✅ Sensor added successfully!', 'success')
-  }
-
-  const editSensor = (sensor: SensorRow) => {
-    setEditingSensorId(sensor.id)
-    setEditingSensor(sensor)
-  }
-
-  const saveEditedSensor = () => {
-    if (!editingSensor?.parameterName) {
-      showToast('❌ Please fill parameter name', 'error')
-      return
-    }
-
-    const updatedSensors = sensors.map(s => 
-      s.id === editingSensorId ? { ...s, ...editingSensor } as SensorRow : s
-    )
-    setSensors(updatedSensors)
-    setEditingSensorId(null)
-    setEditingSensor(null)
-    showToast('✏️ Sensor updated successfully!', 'success')
-  }
-
-  const cancelEdit = () => {
-    setEditingSensorId(null)
-    setEditingSensor(null)
-  }
-
-  const deleteSensor = (id: string) => {
-    setSensors(sensors.filter(s => s.id !== id))
-    showToast('🗑️ Sensor removed', 'success')
-  }
-
-  return (
-    <>
-      <TwoColumnLayout
-        leftTitle="Modbus TCP Configuration"
-        rightTitle="Add Sensor"
-        leftContent={
-          <>
-            <FormInput 
-              label="🌐 TCP IP Address" 
-              placeholder="192.168.1.10"
-              value={config.ipAddress}
-              onChange={(e) => setConfig({...config, ipAddress: e.target.value})}
-            />
-            <FormInput 
-              label="🔌 TCP Port" 
-              placeholder="502"
-              value={config.port}
-              onChange={(e) => setConfig({...config, port: e.target.value})}
-            />
-            <FormInput 
-              label="🆔 Unit ID" 
-              placeholder="1-247"
-              value={config.unitId}
-              onChange={(e) => setConfig({...config, unitId: e.target.value})}
-            />
-            <FormInput 
-              label="⏱️ Polling Timeout (sec)" 
-              placeholder="10"
-              value={config.pollingTimeout}
-              onChange={(e) => setConfig({...config, pollingTimeout: e.target.value})}
-            />
-            <FormInput 
-              label="📊 Publish Frequency (sec)" 
-              placeholder="10"
-              value={config.publishFrequency}
-              onChange={(e) => setConfig({...config, publishFrequency: e.target.value})}
-            />
-            
-            <FormSelect 
-              label="📝 Log Level"
-              value={config.logLevel}
-              onChange={(e) => setConfig({...config, logLevel: e.target.value})}
-            >
-              <option>DEBUG</option>
-              <option>INFO</option>
-              <option>WARN</option>
-              <option>ERROR</option>
-            </FormSelect>
-          </>
-        }
-        rightContent={
-          <>
-            {editingSensorId ? (
-              <>
-                <h3 style={{ gridColumn: 'span 2', color: '#667eea', fontWeight: '700', marginBottom: '10px' }}>
-                  ✏️ Editing Sensor
-                </h3>
-                <FormSelect
-                  label="📌 Parameter Name *"
-                  value={editingSensor?.parameterName || ''}
-                  onChange={(e) => setEditingSensor({...editingSensor, parameterName: e.target.value})}
-                >
-                  <option value="">-- Select Parameter --</option>
-                  {deviceInfo?.parameters?.map((param: string) => (
-                    <option key={param} value={param}>{param}</option>
-                  ))}
-                </FormSelect>
-
-                <FormSelect 
-                  label="📋 Register Type"
-                  value={editingSensor?.registerType || 'Holding Register'}
-                  onChange={(e) => setEditingSensor({...editingSensor, registerType: e.target.value})}
-                >
-                  <option>Holding Register</option>
-                  <option>Input Register</option>
-                  <option>Coil Status</option>
-                  <option>Discrete Input</option>
-                </FormSelect>
-
-                <FormInput 
-                  label="📍 Register Address" 
-                  placeholder="0-65535"
-                  value={editingSensor?.registerAddress || ''}
-                  onChange={(e) => setEditingSensor({...editingSensor, registerAddress: e.target.value})}
-                />
-                
-                <FormInput 
-                  label="🆔 Unit ID" 
-                  placeholder="1-247"
-                  value={editingSensor?.slaveId || '1'}
-                  onChange={(e) => setEditingSensor({...editingSensor, slaveId: e.target.value})}
-                />
-
-                <FormInput 
-                  label="⚖️ Scaling Factor"
-                  placeholder="1.0"
-                  value={editingSensor?.scalingFactor || '1'}
-                  onChange={(e) => setEditingSensor({...editingSensor, scalingFactor: e.target.value})}
-                />
-
-                <FormSelect 
-                  label="🔢 Modbus Data Type"
-                  value={editingSensor?.modbusDataType || ''}
-                  onChange={(e) => setEditingSensor({...editingSensor, modbusDataType: e.target.value})}
-                >
-                  <option value="">Select Type</option>
-                  {MODBUS_DATA_TYPES.map(type => (
-                    <option key={type.value} value={type.value}>{type.label}</option>
-                  ))}
-                </FormSelect>
-
-                <div style={{ gridColumn: 'span 2', display: 'flex', gap: '10px', marginTop: '15px' }}>
-                  <button
-                    onClick={saveEditedSensor}
-                    style={{
-                      flex: 1,
-                      padding: '12px',
-                      background: 'linear-gradient(135deg, #00b09b, #96c93d)',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: '8px',
-                      fontSize: '15px',
-                      fontWeight: '600',
-                      cursor: 'pointer',
-                      boxShadow: '0 5px 15px rgba(0, 176, 155, 0.4)',
-                      transition: 'all 0.3s ease'
-                    }}
-                    onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                    onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-                  >
-                    ✅ Save
-                  </button>
-                  <button
-                    onClick={cancelEdit}
-                    style={{
-                      flex: 1,
-                      padding: '12px',
-                      background: '#cccccc',
-                      color: '#666',
-                      border: 'none',
-                      borderRadius: '8px',
-                      fontSize: '15px',
-                      fontWeight: '600',
-                      cursor: 'pointer',
-                      transition: 'all 0.3s ease'
-                    }}
-                    onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                    onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-                  >
-                    ✖️ Cancel
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <FormSelect
-                  label="📌 Parameter Name *"
-                  value={currentSensor.parameterName || ''}
-                  onChange={(e) => setCurrentSensor({...currentSensor, parameterName: e.target.value})}
-                >
-                  <option value="">-- Select Parameter --</option>
-                  {deviceInfo?.parameters?.map((param: string) => (
-                    <option key={param} value={param}>{param}</option>
-                  ))}
-                </FormSelect>
-
-                <FormSelect 
-                  label="📋 Register Type"
-                  value={currentSensor.registerType || 'Holding Register'}
-                  onChange={(e) => setCurrentSensor({...currentSensor, registerType: e.target.value})}
-                >
-                  <option>Holding Register</option>
-                  <option>Input Register</option>
-                  <option>Coil Status</option>
-                  <option>Discrete Input</option>
-                </FormSelect>
-
-                <FormInput 
-                  label="📍 Register Address" 
-                  placeholder="0-65535"
-                  value={currentSensor.registerAddress || ''}
-                  onChange={(e) => setCurrentSensor({...currentSensor, registerAddress: e.target.value})}
-                />
-                
-                <FormInput 
-                  label="🆔 Unit ID" 
-                  placeholder="1-247"
-                  value={currentSensor.slaveId || '1'}
-                  onChange={(e) => setCurrentSensor({...currentSensor, slaveId: e.target.value})}
-                />
-
-                <FormInput 
-                  label="⚖️ Scaling Factor"
-                  placeholder="1.0"
-                  value={currentSensor.scalingFactor || '1'}
-                  onChange={(e) => setCurrentSensor({...currentSensor, scalingFactor: e.target.value})}
-                />
-
-                <FormSelect 
-                  label="🔢 Modbus Data Type"
-                  value={currentSensor.modbusDataType || ''}
-                  onChange={(e) => setCurrentSensor({...currentSensor, modbusDataType: e.target.value})}
-                >
-                  <option value="">Select Type</option>
-                  {MODBUS_DATA_TYPES.map(type => (
-                    <option key={type.value} value={type.value}>{type.label}</option>
-                  ))}
-                </FormSelect>
-
-                <div style={{ gridColumn: 'span 2', marginTop: '15px' }}>
-                  <button
-                    onClick={addSensor}
-                    style={{
-                      width: '100%',
-                      padding: '12px',
-                      background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                      color: 'white',
-                      border: 'none',
-                      borderRadius: '8px',
-                      fontSize: '15px',
-                      fontWeight: '600',
-                      cursor: 'pointer',
-                      boxShadow: '0 5px 15px rgba(102, 126, 234, 0.4)',
-                      transition: 'all 0.3s ease'
-                    }}
-                    onMouseOver={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-                    onMouseOut={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-                  >
-                    ➕ Add Sensor
-                  </button>
-                </div>
-              </>
-            )}
-          </>
-        }
-      />
-
-      <SummaryTable 
-        sensors={sensors}
-        onEdit={editSensor}
-        onDelete={deleteSensor}
-      />
-    </>
-  )
-}
-
-/* ================================================= */
-/* ============ REUSABLE COMPONENTS ================= */
-/* ================================================= */
-
-function TwoColumnLayout({
-  leftTitle,
-  rightTitle,
-  leftContent,
-  rightContent
-}: {
-  leftTitle: string
-  rightTitle: string
-  leftContent: React.ReactNode
-  rightContent: React.ReactNode
-}) {
   return (
     <div style={{
-      display: 'grid',
-      gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))',
-      gap: '25px',
-      marginBottom: '30px'
+      position: 'fixed',
+      inset: 0,
+      background: 'rgba(15, 23, 42, 0.6)',
+      backdropFilter: 'blur(4px)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      zIndex: 9999,
+      animation: 'fadeIn 0.3s ease'
     }}>
       <div style={{
-        background: 'linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%)',
-        padding: '25px',
-        borderRadius: '15px',
-        boxShadow: '0 5px 20px rgba(0,0,0,0.08)'
+        background: 'white',
+        borderRadius: '20px',
+        padding: '0',
+        width: '440px',
+        maxWidth: '95%',
+        boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+        animation: 'slideUp 0.4s ease',
+        overflow: 'hidden'
       }}>
-        <h2 style={{ fontSize: '18px', fontWeight: '700', color: '#333', marginBottom: '20px', paddingBottom: '15px', borderBottom: '2px solid rgba(255,255,255,0.3)' }}>
-          {leftTitle}
-        </h2>
+        {/* Header */}
         <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-          gap: '15px'
+          background: complete 
+            ? (success ? 'linear-gradient(135deg, #22c55e, #16a34a)' : 'linear-gradient(135deg, #ef4444, #dc2626)')
+            : 'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+          padding: '24px 28px',
+          color: 'white'
         }}>
-          {leftContent}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
+            <span style={{ fontSize: '28px' }}>
+              {complete ? (success ? '✅' : '❌') : '📡'}
+            </span>
+            <div>
+              <h2 style={{ fontSize: '18px', fontWeight: '600', margin: 0 }}>
+                {complete 
+                  ? (success ? 'Configuration Complete!' : 'Configuration Failed')
+                  : 'Modbus Config in Progress'
+                }
+              </h2>
+              <p style={{ fontSize: '13px', opacity: 0.9, margin: '4px 0 0 0' }}>
+                {modbusType.toUpperCase()} • {deviceName}
+              </p>
+            </div>
+          </div>
+          
+          {/* Progress Bar */}
+          {!complete && (
+            <div style={{ marginTop: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '6px', opacity: 0.9 }}>
+                <span>Progress</span>
+                <span>{completedCount} of {steps.length} steps</span>
+              </div>
+              <div style={{ height: '6px', background: 'rgba(255,255,255,0.3)', borderRadius: '3px', overflow: 'hidden' }}>
+                <div style={{ 
+                  height: '100%', 
+                  background: 'white', 
+                  borderRadius: '3px',
+                  width: `${progress}%`,
+                  transition: 'width 0.4s ease'
+                }} />
+              </div>
+            </div>
+          )}
         </div>
-      </div>
 
-      <div style={{
-        background: 'linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%)',
-        padding: '25px',
-        borderRadius: '15px',
-        boxShadow: '0 5px 20px rgba(0,0,0,0.08)'
-      }}>
-        <h2 style={{ fontSize: '18px', fontWeight: '700', color: '#333', marginBottom: '20px', paddingBottom: '15px', borderBottom: '2px solid rgba(255,255,255,0.3)' }}>
-          {rightTitle}
-        </h2>
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-          gap: '15px'
-        }}>
-          {rightContent}
+        {/* Steps */}
+        <div style={{ padding: '24px 28px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            {steps.map((step, index) => (
+              <div 
+                key={step.step}
+                style={{ 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  gap: '16px',
+                  padding: '14px 16px',
+                  borderRadius: '12px',
+                  background: step.status === 'in-progress' ? '#eff6ff' 
+                    : step.status === 'completed' ? '#f0fdf4'
+                    : step.status === 'failed' ? '#fef2f2'
+                    : '#f8fafc',
+                  border: step.status === 'in-progress' ? '2px solid #3b82f6'
+                    : step.status === 'completed' ? '2px solid #22c55e'
+                    : step.status === 'failed' ? '2px solid #ef4444'
+                    : '2px solid transparent',
+                  transition: 'all 0.3s ease'
+                }}
+              >
+                {/* Step Number / Icon */}
+                <div style={{ 
+                  width: '36px', 
+                  height: '36px', 
+                  borderRadius: '50%', 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  justifyContent: 'center',
+                  fontWeight: '700',
+                  fontSize: '14px',
+                  flexShrink: 0,
+                  background: step.status === 'completed' ? '#22c55e'
+                    : step.status === 'in-progress' ? '#3b82f6'
+                    : step.status === 'failed' ? '#ef4444'
+                    : '#e2e8f0',
+                  color: step.status === 'pending' ? '#64748b' : 'white',
+                  position: 'relative'
+                }}>
+                  {step.status === 'completed' && (
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                      <path d="M5 13L9 17L19 7" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
+                    </svg>
+                  )}
+                  {step.status === 'failed' && (
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                      <path d="M6 6L18 18M18 6L6 18" stroke="white" strokeWidth="3" strokeLinecap="round"/>
+                    </svg>
+                  )}
+                  {step.status === 'in-progress' && (
+                    <div style={{
+                      width: '18px',
+                      height: '18px',
+                      border: '3px solid rgba(255,255,255,0.3)',
+                      borderTopColor: 'white',
+                      borderRadius: '50%',
+                      animation: 'spin 0.8s linear infinite'
+                    }} />
+                  )}
+                  {step.status === 'pending' && step.step}
+                </div>
+
+                {/* Step Text */}
+                <div style={{ flex: 1 }}>
+                  <p style={{
+                    fontSize: '14px',
+                    fontWeight: step.status === 'in-progress' ? '600' : '500',
+                    color: step.status === 'completed' ? '#166534'
+                      : step.status === 'in-progress' ? '#1d4ed8'
+                      : step.status === 'failed' ? '#dc2626'
+                      : '#64748b',
+                    margin: 0
+                  }}>
+                    {step.name}
+                  </p>
+                  {step.status === 'in-progress' && (
+                    <p style={{ fontSize: '12px', color: '#3b82f6', margin: '4px 0 0 0', animation: 'pulse 1.5s infinite' }}>
+                      Processing...
+                    </p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Error Message */}
+          {complete && !success && error && (
+            <div style={{
+              marginTop: '20px',
+              padding: '14px 18px',
+              background: '#fef2f2',
+              borderRadius: '10px',
+              border: '1px solid #fecaca'
+            }}>
+              <p style={{ fontSize: '13px', color: '#dc2626', margin: 0, fontWeight: '500' }}>
+                ⚠️ {error}
+              </p>
+            </div>
+          )}
+
+          {/* Success Message */}
+          {complete && success && (
+            <div style={{
+              marginTop: '20px',
+              padding: '16px',
+              background: 'linear-gradient(135deg, #f0fdf4, #dcfce7)',
+              borderRadius: '12px',
+              textAlign: 'center',
+              border: '2px solid #86efac'
+            }}>
+              <p style={{ fontSize: '14px', color: '#166534', margin: 0, fontWeight: '600' }}>
+                🎉 Device will restart and apply new configuration
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>
   )
 }
 
-function SummaryTable({ 
-  sensors,
-  onEdit,
-  onDelete
-}: { 
-  sensors: SensorRow[]
-  onEdit: (sensor: SensorRow) => void
-  onDelete: (id: string) => void
-}) {
+// ==========================================
+// RTU CONFIG TAB
+// ==========================================
+function RTUConfigTab({ showToast, deviceInfo, config, setConfig, sensors, setSensors, editingSensorId, editingSensor, setEditingSensorId, setEditingSensor }: any) {
   return (
-    <div style={{
-      background: 'white',
-      padding: '25px',
-      borderRadius: '15px',
-      boxShadow: '0 10px 30px rgba(0,0,0,0.1)',
-      overflowX: 'auto'
-    }}>
-      <h2 style={{
-        fontSize: '20px',
-        fontWeight: '700',
-        marginBottom: '20px',
-        color: '#333'
-      }}>
-        📊 Configured Sensors ({sensors.length})
-      </h2>
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '24px', marginBottom: '28px' }}>
+        {/* RTU Settings */}
+        <div style={{ background: 'linear-gradient(135deg, #f8fafc, #f1f5f9)', padding: '24px', borderRadius: '16px', border: '1px solid #e2e8f0' }}>
+          <h3 style={{ fontSize: '17px', fontWeight: '700', color: '#0f172a', margin: '0 0 20px 0', display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span style={{ fontSize: '24px' }}>📡</span> RTU Serial Settings
+          </h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px' }}>
+            <FormSelect label="⚡ Baud Rate" value={config.baudRate} onChange={(v: string) => setConfig({ ...config, baudRate: v })} options={['9600', '19200', '38400', '57600', '115200']} />
+            <FormSelect label="⏹️ Stop Bits" value={config.stopBits} onChange={(v: string) => setConfig({ ...config, stopBits: v })} options={['1', '2']} />
+            <FormSelect label="🔒 Parity" value={config.parity} onChange={(v: string) => setConfig({ ...config, parity: v })} options={['None', 'Even', 'Odd']} />
+            <FormSelect label="📏 Word Length" value={config.wordLength} onChange={(v: string) => setConfig({ ...config, wordLength: v })} options={['8', '7']} />
+            <FormInput label="⏱️ Sleep Time (min)" value={config.sleepTime} onChange={(v: string) => setConfig({ ...config, sleepTime: v })} placeholder="3" />
+            <FormInput label="📦 Firmware Version" value={config.firmwareVersion} disabled />
+          </div>
+        </div>
 
+        {/* Add Parameter */}
+        <AddParameterCard 
+          showToast={showToast}
+          deviceInfo={deviceInfo}
+          sensors={sensors}
+          setSensors={setSensors}
+          editingSensorId={editingSensorId}
+          editingSensor={editingSensor}
+          setEditingSensorId={setEditingSensorId}
+          setEditingSensor={setEditingSensor}
+        />
+      </div>
+
+      {/* Sensors Table */}
+      <SensorsTable 
+        sensors={sensors}
+        setSensors={setSensors}
+        showToast={showToast}
+        setEditingSensorId={setEditingSensorId}
+        setEditingSensor={setEditingSensor}
+      />
+    </>
+  )
+}
+
+// ==========================================
+// TCP CONFIG TAB - All Fields
+// ==========================================
+function TCPConfigTab({ showToast, deviceInfo, config, setConfig, sensors, setSensors, editingSensorId, editingSensor, setEditingSensorId, setEditingSensor }: any) {
+  return (
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '24px', marginBottom: '28px' }}>
+        {/* TCP Settings - All Fields */}
+        <div style={{ background: 'linear-gradient(135deg, #f0f9ff, #e0f2fe)', padding: '24px', borderRadius: '16px', border: '1px solid #7dd3fc' }}>
+          <h3 style={{ fontSize: '17px', fontWeight: '700', color: '#0c4a6e', margin: '0 0 20px 0', display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span style={{ fontSize: '24px' }}>🌐</span> TCP Network Settings
+          </h3>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px' }}>
+            {/* Connection Settings */}
+            <div style={{ gridColumn: 'span 2' }}>
+              <p style={{ fontSize: '12px', fontWeight: '700', color: '#0369a1', margin: '0 0 12px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>🔌 Connection</p>
+            </div>
+            <FormInput label="🌐 IP Address *" value={config.ipAddress} onChange={(v: string) => setConfig({ ...config, ipAddress: v })} placeholder="192.168.1.100" required />
+            <FormInput label="🔌 Port" value={config.port} onChange={(v: string) => setConfig({ ...config, port: v })} placeholder="502" />
+            <FormInput label="🆔 Unit ID (Slave)" value={config.unitId} onChange={(v: string) => setConfig({ ...config, unitId: v })} placeholder="1" />
+            <FormInput label="⏱️ Connection Timeout (ms)" value={config.connectionTimeout} onChange={(v: string) => setConfig({ ...config, connectionTimeout: v })} placeholder="5000" />
+            
+            {/* Timing Settings */}
+            <div style={{ gridColumn: 'span 2', marginTop: '8px' }}>
+              <p style={{ fontSize: '12px', fontWeight: '700', color: '#0369a1', margin: '0 0 12px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>⏱️ Timing</p>
+            </div>
+            <FormInput label="📊 Polling Timeout (ms)" value={config.pollingTimeout} onChange={(v: string) => setConfig({ ...config, pollingTimeout: v })} placeholder="1000" />
+            <FormInput label="📤 Publish Frequency (sec)" value={config.publishFrequency} onChange={(v: string) => setConfig({ ...config, publishFrequency: v })} placeholder="10" />
+            <FormInput label="😴 Sleep Time (min)" value={config.sleepTime} onChange={(v: string) => setConfig({ ...config, sleepTime: v })} placeholder="3" />
+            
+            {/* Retry Settings */}
+            <div style={{ gridColumn: 'span 2', marginTop: '8px' }}>
+              <p style={{ fontSize: '12px', fontWeight: '700', color: '#0369a1', margin: '0 0 12px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>🔄 Retry</p>
+            </div>
+            <FormInput label="🔁 Retry Count" value={config.retryCount} onChange={(v: string) => setConfig({ ...config, retryCount: v })} placeholder="3" />
+            <FormInput label="⏳ Retry Delay (ms)" value={config.retryDelay} onChange={(v: string) => setConfig({ ...config, retryDelay: v })} placeholder="1000" />
+            
+            {/* Advanced Settings */}
+            <div style={{ gridColumn: 'span 2', marginTop: '8px' }}>
+              <p style={{ fontSize: '12px', fontWeight: '700', color: '#0369a1', margin: '0 0 12px 0', textTransform: 'uppercase', letterSpacing: '0.5px' }}>⚙️ Advanced</p>
+            </div>
+            <FormSelect label="📋 Log Level" value={config.logLevel} onChange={(v: string) => setConfig({ ...config, logLevel: v })} options={['DEBUG', 'INFO', 'WARN', 'ERROR']} />
+            <div>
+              <label style={{ fontSize: '13px', color: '#374151', fontWeight: '600', display: 'block', marginBottom: '8px' }}>🔄 Git Updates</label>
+              <div 
+                onClick={() => setConfig({ ...config, gitUpdates: !config.gitUpdates })}
+                style={{ 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  gap: '10px',
+                  padding: '10px 14px',
+                  background: config.gitUpdates ? '#dcfce7' : '#f3f4f6',
+                  border: `2px solid ${config.gitUpdates ? '#22c55e' : '#d1d5db'}`,
+                  borderRadius: '8px',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s'
+                }}
+              >
+                <div style={{
+                  width: '20px',
+                  height: '20px',
+                  borderRadius: '4px',
+                  background: config.gitUpdates ? '#22c55e' : 'white',
+                  border: `2px solid ${config.gitUpdates ? '#22c55e' : '#d1d5db'}`,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}>
+                  {config.gitUpdates && (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
+                      <path d="M5 13L9 17L19 7" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/>
+                    </svg>
+                  )}
+                </div>
+                <span style={{ fontSize: '14px', fontWeight: '500', color: config.gitUpdates ? '#166534' : '#6b7280' }}>
+                  {config.gitUpdates ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Add Parameter */}
+        <AddParameterCard 
+          showToast={showToast}
+          deviceInfo={deviceInfo}
+          sensors={sensors}
+          setSensors={setSensors}
+          editingSensorId={editingSensorId}
+          editingSensor={editingSensor}
+          setEditingSensorId={setEditingSensorId}
+          setEditingSensor={setEditingSensor}
+        />
+      </div>
+
+      {/* Sensors Table */}
+      <SensorsTable 
+        sensors={sensors}
+        setSensors={setSensors}
+        showToast={showToast}
+        setEditingSensorId={setEditingSensorId}
+        setEditingSensor={setEditingSensor}
+      />
+    </>
+  )
+}
+
+// ==========================================
+// ADD PARAMETER CARD (Shared)
+// ==========================================
+function AddParameterCard({ showToast, deviceInfo, sensors, setSensors, editingSensorId, editingSensor, setEditingSensorId, setEditingSensor }: any) {
+  const [currentSensor, setCurrentSensor] = useState<Partial<SensorRow>>({
+    registerType: 'Holding Register',
+    registerAddress: '',
+    slaveId: '1',
+    scalingFactor: '1',
+    modbusDataType: 'ieeeFloat32CDAB',
+  })
+
+  const handleParameterSelect = (name: string) => {
+    const detail = deviceInfo?.parameterDetails?.find((p: ParameterDetail) => p.name === name)
+    setCurrentSensor({ ...currentSensor, parameterName: name, scalingFactor: detail?.scaling?.toString() || '1' })
+  }
+
+  const addSensor = () => {
+    if (!currentSensor.parameterName) { showToast('Select a parameter', 'error'); return }
+    if (!currentSensor.registerAddress) { showToast('Enter register address', 'error'); return }
+    if (sensors.find((s: SensorRow) => s.parameterName === currentSensor.parameterName)) { 
+      showToast(`${currentSensor.parameterName} already added`, 'error'); return 
+    }
+    
+    setSensors([...sensors, {
+      id: `sensor-${Date.now()}`,
+      parameterName: currentSensor.parameterName,
+      registerType: currentSensor.registerType || 'Holding Register',
+      registerAddress: currentSensor.registerAddress || '0',
+      slaveId: currentSensor.slaveId || '1',
+      scalingFactor: currentSensor.scalingFactor || '1',
+      modbusDataType: currentSensor.modbusDataType || 'ieeeFloat32CDAB',
+      dataType: 'PARAM_TYPE_FLOAT',
+      dataSize: 'PARAM_TYPE_U32_OR_FLOAT',
+    }])
+    
+    setCurrentSensor({ registerType: 'Holding Register', registerAddress: '', slaveId: '1', scalingFactor: '1', modbusDataType: 'ieeeFloat32CDAB' })
+    showToast(`✅ Added: ${currentSensor.parameterName}`, 'success')
+  }
+
+  const saveEdit = () => {
+    if (!editingSensor?.parameterName) { showToast('Parameter required', 'error'); return }
+    setSensors(sensors.map((s: SensorRow) => s.id === editingSensorId ? { ...s, ...editingSensor } : s))
+    setEditingSensorId(null)
+    setEditingSensor(null)
+    showToast('✅ Updated', 'success')
+  }
+
+  return (
+    <div style={{ background: 'linear-gradient(135deg, #fffbeb, #fef3c7)', padding: '24px', borderRadius: '16px', border: '1px solid #fcd34d' }}>
+      <h3 style={{ fontSize: '17px', fontWeight: '700', color: '#92400e', margin: '0 0 20px 0', display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <span style={{ fontSize: '24px' }}>{editingSensorId ? '✏️' : '➕'}</span> 
+        {editingSensorId ? 'Edit Parameter' : 'Add Parameter'}
+      </h3>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px' }}>
+        <div style={{ gridColumn: 'span 2' }}>
+          <label style={{ fontSize: '13px', color: '#166534', fontWeight: '700', display: 'block', marginBottom: '8px' }}>🎯 Template Parameter *</label>
+          <select
+            value={editingSensorId ? editingSensor?.parameterName : currentSensor.parameterName}
+            onChange={(e) => editingSensorId ? setEditingSensor({ ...editingSensor, parameterName: e.target.value }) : handleParameterSelect(e.target.value)}
+            style={{ width: '100%', padding: '12px 14px', border: '2px solid #22c55e', borderRadius: '10px', background: '#f0fdf4', fontSize: '14px', fontWeight: '600', cursor: 'pointer' }}
+          >
+            <option value="">-- Select Parameter --</option>
+            {(deviceInfo?.parameters || []).map((p: string) => {
+              const detail = deviceInfo?.parameterDetails?.find((d: ParameterDetail) => d.name === p)
+              return <option key={p} value={p}>{p} {detail?.unit ? `(${detail.unit})` : ''}</option>
+            })}
+          </select>
+        </div>
+        <FormSelect label="📋 Register Type" value={editingSensorId ? editingSensor?.registerType : currentSensor.registerType} onChange={(v: string) => editingSensorId ? setEditingSensor({ ...editingSensor, registerType: v }) : setCurrentSensor({ ...currentSensor, registerType: v })} options={['Holding Register', 'Input Register', 'Coil Status', 'Discrete Input']} />
+        <FormInput label="📍 Register Address *" value={editingSensorId ? editingSensor?.registerAddress : currentSensor.registerAddress} onChange={(v: string) => editingSensorId ? setEditingSensor({ ...editingSensor, registerAddress: v }) : setCurrentSensor({ ...currentSensor, registerAddress: v })} placeholder="775" />
+        <FormInput label="🆔 Slave ID" value={editingSensorId ? editingSensor?.slaveId : currentSensor.slaveId} onChange={(v: string) => editingSensorId ? setEditingSensor({ ...editingSensor, slaveId: v }) : setCurrentSensor({ ...currentSensor, slaveId: v })} placeholder="1" />
+        <FormInput label="⚖️ Scaling Factor" value={editingSensorId ? editingSensor?.scalingFactor : currentSensor.scalingFactor} onChange={(v: string) => editingSensorId ? setEditingSensor({ ...editingSensor, scalingFactor: v }) : setCurrentSensor({ ...currentSensor, scalingFactor: v })} placeholder="0.001" />
+        <div style={{ gridColumn: 'span 2' }}>
+          <FormSelect label="🔢 Modbus Data Type" value={editingSensorId ? editingSensor?.modbusDataType : currentSensor.modbusDataType} onChange={(v: string) => editingSensorId ? setEditingSensor({ ...editingSensor, modbusDataType: v }) : setCurrentSensor({ ...currentSensor, modbusDataType: v })} options={MODBUS_DATA_TYPES.map(t => t.value)} labels={MODBUS_DATA_TYPES.map(t => t.label)} />
+        </div>
+        <div style={{ gridColumn: 'span 2', marginTop: '8px' }}>
+          {editingSensorId ? (
+            <div style={{ display: 'flex', gap: '12px' }}>
+              <button onClick={saveEdit} style={{ flex: 1, padding: '14px', background: 'linear-gradient(135deg, #22c55e, #16a34a)', color: 'white', border: 'none', borderRadius: '10px', fontWeight: '600', cursor: 'pointer', fontSize: '15px' }}>✅ Save Changes</button>
+              <button onClick={() => { setEditingSensorId(null); setEditingSensor(null) }} style={{ flex: 1, padding: '14px', background: '#e5e7eb', color: '#374151', border: 'none', borderRadius: '10px', fontWeight: '600', cursor: 'pointer', fontSize: '15px' }}>Cancel</button>
+            </div>
+          ) : (
+            <button onClick={addSensor} style={{ width: '100%', padding: '14px', background: 'linear-gradient(135deg, #f59e0b, #d97706)', color: 'white', border: 'none', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '15px', boxShadow: '0 4px 12px rgba(245, 158, 11, 0.4)' }}>➕ Add Parameter</button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ==========================================
+// SENSORS TABLE
+// ==========================================
+function SensorsTable({ sensors, setSensors, showToast, setEditingSensorId, setEditingSensor }: any) {
+  const deleteSensor = (id: string) => {
+    setSensors(sensors.filter((s: SensorRow) => s.id !== id))
+    showToast('🗑️ Removed', 'info')
+  }
+
+  const startEdit = (sensor: SensorRow) => {
+    setEditingSensorId(sensor.id)
+    setEditingSensor({ ...sensor })
+  }
+
+  return (
+    <div style={{ background: 'white', padding: '24px', borderRadius: '16px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
+      <h3 style={{ fontSize: '17px', fontWeight: '700', color: '#0f172a', margin: '0 0 20px 0', display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <span style={{ fontSize: '24px' }}>📊</span> Configured Parameters 
+        <span style={{ background: '#3b82f6', color: 'white', padding: '4px 12px', borderRadius: '20px', fontSize: '13px', fontWeight: '700' }}>{sensors.length}</span>
+      </h3>
       {sensors.length === 0 ? (
-        <div style={{
-          padding: '40px',
-          textAlign: 'center',
-          color: '#999',
-          fontSize: '15px',
-          background: '#f9fafb',
-          borderRadius: '10px'
-        }}>
-          No sensors configured yet. Add sensors using the form above.
+        <div style={{ padding: '50px', textAlign: 'center', background: '#f8fafc', borderRadius: '12px', border: '2px dashed #cbd5e1' }}>
+          <div style={{ fontSize: '48px', marginBottom: '16px' }}>📭</div>
+          <p style={{ fontSize: '16px', fontWeight: '600', color: '#64748b', margin: 0 }}>No parameters configured</p>
+          <p style={{ fontSize: '14px', color: '#94a3b8', margin: '8px 0 0 0' }}>Select parameters from the template above</p>
         </div>
       ) : (
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-          <thead>
-            <tr style={{ background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)' }}>
-              <th style={{ padding: '15px', color: 'white', fontWeight: '600', fontSize: '14px', textAlign: 'left' }}>Parameter</th>
-              <th style={{ padding: '15px', color: 'white', fontWeight: '600', fontSize: '14px', textAlign: 'left' }}>Register</th>
-              <th style={{ padding: '15px', color: 'white', fontWeight: '600', fontSize: '14px', textAlign: 'left' }}>Address</th>
-              <th style={{ padding: '15px', color: 'white', fontWeight: '600', fontSize: '14px', textAlign: 'left' }}>Slave ID</th>
-              <th style={{ padding: '15px', color: 'white', fontWeight: '600', fontSize: '14px', textAlign: 'left' }}>Scale</th>
-              <th style={{ padding: '15px', color: 'white', fontWeight: '600', fontSize: '14px', textAlign: 'center' }}>Actions</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {sensors.map((sensor, idx) => (
-              <tr key={sensor.id} style={{
-                borderBottom: '1px solid #f0f0f0',
-                background: idx % 2 === 0 ? '#ffffff' : '#f9fafb'
-              }}>
-                <td style={{ padding: '15px', fontSize: '14px', fontWeight: '600' }}>{sensor.parameterName}</td>
-                <td style={{ padding: '15px', fontSize: '14px' }}>{sensor.registerType}</td>
-                <td style={{ padding: '15px', fontSize: '14px' }}>{sensor.registerAddress}</td>
-                <td style={{ padding: '15px', fontSize: '14px' }}>{sensor.slaveId}</td>
-                <td style={{ padding: '15px', fontSize: '14px' }}>{sensor.scalingFactor}</td>
-                <td style={{ padding: '15px', textAlign: 'center' }}>
-                  <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                    <button
-                      onClick={() => onEdit(sensor)}
-                      style={{
-                        padding: '8px 12px',
-                        background: 'linear-gradient(135deg, #667eea, #764ba2)',
-                        color: 'white',
-                        border: 'none',
-                        borderRadius: '6px',
-                        fontSize: '13px',
-                        fontWeight: '600',
-                        cursor: 'pointer',
-                        transition: 'all 0.3s ease'
-                      }}
-                      onMouseOver={(e) => (e.currentTarget.style.transform = 'scale(1.05)')}
-                      onMouseOut={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-                    >
-                      ✏️ Edit
-                    </button>
-                    <button
-                      onClick={() => onDelete(sensor.id)}
-                      style={{
-                        padding: '8px 12px',
-                        background: 'linear-gradient(135deg, #ff416c, #ff4b2b)',
-                        color: 'white',
-                        border: 'none',
-                        borderRadius: '6px',
-                        fontSize: '13px',
-                        fontWeight: '600',
-                        cursor: 'pointer',
-                        transition: 'all 0.3s ease'
-                      }}
-                      onMouseOver={(e) => (e.currentTarget.style.transform = 'scale(1.05)')}
-                      onMouseOut={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-                    >
-                      🗑️ Delete
-                    </button>
-                  </div>
-                </td>
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px' }}>
+            <thead>
+              <tr style={{ background: 'linear-gradient(135deg, #1e293b, #334155)' }}>
+                {['#', 'Parameter', 'Register Type', 'Address', 'Slave ID', 'Scale', 'Data Type', 'Actions'].map(h => (
+                  <th key={h} style={{ padding: '14px 16px', textAlign: 'left', fontWeight: '600', color: 'white', fontSize: '13px' }}>{h}</th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {sensors.map((s: SensorRow, i: number) => (
+                <tr key={s.id} style={{ borderBottom: '1px solid #f1f5f9', background: i % 2 === 0 ? 'white' : '#f8fafc', transition: 'background 0.2s' }}>
+                  <td style={{ padding: '14px 16px', color: '#64748b', fontWeight: '600' }}>{i + 1}</td>
+                  <td style={{ padding: '14px 16px' }}>
+                    <span style={{ padding: '6px 14px', background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)', color: '#166534', borderRadius: '8px', fontWeight: '700', fontSize: '13px', border: '1px solid #86efac' }}>{s.parameterName}</span>
+                  </td>
+                  <td style={{ padding: '14px 16px', color: '#475569', fontSize: '13px' }}>{s.registerType}</td>
+                  <td style={{ padding: '14px 16px' }}>
+                    <span style={{ padding: '4px 10px', background: '#eff6ff', color: '#1d4ed8', borderRadius: '6px', fontWeight: '700', fontSize: '13px' }}>{s.registerAddress}</span>
+                  </td>
+                  <td style={{ padding: '14px 16px', color: '#475569' }}>{s.slaveId}</td>
+                  <td style={{ padding: '14px 16px', color: '#475569' }}>×{s.scalingFactor}</td>
+                  <td style={{ padding: '14px 16px', color: '#64748b', fontSize: '12px' }}>{MODBUS_DATA_TYPES.find(t => t.value === s.modbusDataType)?.label?.split(' ')[0] || s.modbusDataType}</td>
+                  <td style={{ padding: '14px 16px' }}>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button onClick={() => startEdit(s)} style={{ padding: '8px 14px', background: 'linear-gradient(135deg, #3b82f6, #1d4ed8)', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>✏️ Edit</button>
+                      <button onClick={() => deleteSensor(s.id)} style={{ padding: '8px 14px', background: 'linear-gradient(135deg, #ef4444, #dc2626)', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>🗑️</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   )
 }
 
-function FormInput({
-  label,
-  placeholder,
-  value,
-  onChange,
-  disabled = false
-}: {
+// ==========================================
+// HELPER COMPONENTS
+// ==========================================
+
+function InfoCard({ icon, label, value, color }: { icon: string; label: string; value: string; color?: string }) {
+  return (
+    <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+        <span style={{ fontSize: '16px' }}>{icon}</span>
+        <p style={{ fontSize: '12px', color: '#64748b', margin: 0, fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.5px' }}>{label}</p>
+      </div>
+      <p style={{ fontSize: '15px', color: color || '#0f172a', margin: 0, fontWeight: '700' }}>{value}</p>
+    </div>
+  )
+}
+
+function TabButton({ active, onClick, icon, text, subtitle }: { active: boolean; onClick: () => void; icon: string; text: string; subtitle: string }) {
+  return (
+    <button 
+      onClick={onClick}
+      style={{
+        flex: 1,
+        padding: '20px',
+        border: 'none',
+        borderBottom: active ? '3px solid #3b82f6' : '3px solid transparent',
+        background: active ? 'linear-gradient(to bottom, #eff6ff, white)' : 'transparent',
+        cursor: 'pointer',
+        transition: 'all 0.2s',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: '4px'
+      }}
+    >
+      <span style={{ fontSize: '24px' }}>{icon}</span>
+      <span style={{ fontSize: '15px', fontWeight: '700', color: active ? '#1d4ed8' : '#64748b' }}>{text}</span>
+      <span style={{ fontSize: '12px', color: active ? '#3b82f6' : '#94a3b8' }}>{subtitle}</span>
+    </button>
+  )
+}
+
+function ConfirmModal({ onClose, onConfirm, sensors, deviceName, modbusType }: {
+  onClose: () => void
+  onConfirm: () => void
+  sensors: SensorRow[]
+  deviceName: string
+  modbusType: string
+}) {
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.6)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9998 }}>
+      <div style={{ background: 'white', borderRadius: '20px', padding: '28px', maxWidth: '440px', width: '95%', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
+        <div style={{ textAlign: 'center', marginBottom: '24px' }}>
+          <div style={{ width: '64px', height: '64px', background: 'linear-gradient(135deg, #3b82f6, #1d4ed8)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', fontSize: '28px' }}>🚀</div>
+          <h3 style={{ fontSize: '20px', fontWeight: '700', color: '#0f172a', margin: '0 0 8px 0' }}>Send Configuration?</h3>
+          <p style={{ fontSize: '14px', color: '#64748b', margin: 0 }}>
+            <strong>{modbusType.toUpperCase()}</strong> • {deviceName}
+          </p>
+        </div>
+        
+        <div style={{ background: '#f8fafc', borderRadius: '12px', padding: '16px', marginBottom: '24px', border: '1px solid #e2e8f0' }}>
+          <p style={{ fontSize: '13px', color: '#374151', margin: '0 0 12px 0', fontWeight: '600' }}>📊 Parameters ({sensors.length})</p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+            {sensors.map((s, i) => (
+              <span key={i} style={{ padding: '6px 12px', background: 'white', borderRadius: '8px', fontSize: '13px', color: '#166534', fontWeight: '600', border: '1px solid #86efac' }}>
+                {s.parameterName}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: '12px' }}>
+          <button onClick={onClose} style={{ flex: 1, padding: '14px', background: '#f1f5f9', color: '#475569', border: 'none', borderRadius: '12px', fontWeight: '600', cursor: 'pointer', fontSize: '15px' }}>Cancel</button>
+          <button onClick={onConfirm} style={{ flex: 1, padding: '14px', background: 'linear-gradient(135deg, #3b82f6, #1d4ed8)', color: 'white', border: 'none', borderRadius: '12px', fontWeight: '600', cursor: 'pointer', fontSize: '15px', boxShadow: '0 4px 12px rgba(59, 130, 246, 0.4)' }}>Send Config</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ToastNotification({ message, type }: { message: string; type: 'success' | 'error' | 'info' }) {
+  const bgColor = type === 'success' ? 'linear-gradient(135deg, #22c55e, #16a34a)' : type === 'error' ? 'linear-gradient(135deg, #ef4444, #dc2626)' : 'linear-gradient(135deg, #3b82f6, #1d4ed8)'
+  return (
+    <div style={{
+      position: 'fixed',
+      top: '24px',
+      right: '24px',
+      background: bgColor,
+      color: 'white',
+      padding: '16px 24px',
+      borderRadius: '12px',
+      fontSize: '14px',
+      fontWeight: '600',
+      zIndex: 10000,
+      boxShadow: '0 10px 25px rgba(0,0,0,0.2)',
+      animation: 'slideUp 0.3s ease'
+    }}>
+      {message}
+    </div>
+  )
+}
+
+function FormInput({ label, value, onChange, placeholder, disabled, required }: { 
   label: string
-  placeholder?: string
   value?: string
-  onChange?: (e: React.ChangeEvent<HTMLInputElement>) => void
+  onChange?: (v: string) => void
+  placeholder?: string
   disabled?: boolean
+  required?: boolean 
 }) {
   return (
     <div>
-      <label style={{ fontSize: '13px', color: '#333', fontWeight: '600', display: 'block', marginBottom: '8px' }}>
-        {label}
+      <label style={{ fontSize: '13px', color: '#374151', fontWeight: '600', display: 'block', marginBottom: '8px' }}>
+        {label} {required && <span style={{ color: '#ef4444' }}>*</span>}
       </label>
-      <input
-        placeholder={placeholder}
-        value={value}
-        onChange={onChange}
+      <input 
+        value={value || ''} 
+        onChange={(e) => onChange?.(e.target.value)} 
+        placeholder={placeholder} 
         disabled={disabled}
-        style={{
-          width: '100%',
-          padding: '10px',
-          border: '2px solid rgba(255,255,255,0.5)',
-          borderRadius: '8px',
-          fontSize: '14px',
-          background: disabled ? '#f0f0f0' : 'rgba(255,255,255,0.9)',
-          transition: 'all 0.3s ease',
-          outlineColor: '#667eea',
-          cursor: disabled ? 'not-allowed' : 'auto'
-        }}
+        style={{ 
+          width: '100%', 
+          padding: '12px 14px', 
+          border: '2px solid #e2e8f0', 
+          borderRadius: '10px', 
+          fontSize: '14px', 
+          fontWeight: '500',
+          background: disabled ? '#f1f5f9' : 'white',
+          transition: 'border-color 0.2s',
+          outline: 'none'
+        }} 
       />
     </div>
   )
 }
 
-function FormSelect({
-  label,
-  children,
-  value,
-  onChange
-}: {
+function FormSelect({ label, value, onChange, options, labels }: { 
   label: string
-  children: React.ReactNode
   value?: string
-  onChange?: (e: React.ChangeEvent<HTMLSelectElement>) => void
+  onChange: (v: string) => void
+  options: string[]
+  labels?: string[] 
 }) {
   return (
     <div>
-      <label style={{ fontSize: '13px', color: '#333', fontWeight: '600', display: 'block', marginBottom: '8px' }}>
-        {label}
-      </label>
+      <label style={{ fontSize: '13px', color: '#374151', fontWeight: '600', display: 'block', marginBottom: '8px' }}>{label}</label>
       <select 
-        value={value}
-        onChange={onChange}
-        style={{
-          width: '100%',
-          padding: '10px',
-          border: '2px solid rgba(255,255,255,0.5)',
-          borderRadius: '8px',
-          fontSize: '14px',
-          background: 'rgba(255,255,255,0.9)',
+        value={value || options[0]} 
+        onChange={(e) => onChange(e.target.value)}
+        style={{ 
+          width: '100%', 
+          padding: '12px 14px', 
+          border: '2px solid #e2e8f0', 
+          borderRadius: '10px', 
+          fontSize: '14px', 
+          fontWeight: '500',
+          background: 'white',
           cursor: 'pointer',
-          transition: 'all 0.3s ease'
+          outline: 'none'
         }}
       >
-        {children}
+        {options.map((opt, i) => <option key={opt} value={opt}>{labels?.[i] || opt}</option>)}
       </select>
     </div>
   )

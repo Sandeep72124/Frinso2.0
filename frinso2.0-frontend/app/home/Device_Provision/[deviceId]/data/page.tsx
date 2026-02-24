@@ -110,7 +110,9 @@ const isAdmin =
 
     async function fetchDeviceSummary(): Promise<void> {
       try {
-        const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`)
+        const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`,{
+          credentials: 'include'  ,
+        })
         if (!res.ok) return
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -165,6 +167,7 @@ const isAdmin =
         `http://localhost:3000/api/device-provisions/${deviceId}/data?startDate=${encodeURIComponent(
           startISO
         )}&endDate=${encodeURIComponent(endISO)}`
+        ,{credentials: 'include',  }
       )
 
       if (!res.ok) {
@@ -375,6 +378,7 @@ const isAdmin =
     try {
       const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/delete`, {
         method: 'DELETE',
+        credentials: 'include'  ,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: selectedRows }),
       })

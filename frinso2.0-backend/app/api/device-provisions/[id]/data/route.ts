@@ -1,10 +1,16 @@
+// ==========================================
+// app/api/device-provisions/[id]/data/route.ts
+// DEVICE-DRIVEN DATA VIEW
+// - Column names come from DEVICE (MQTT Int_val keys)
+// - Template used ONLY for unit + scaling (optional)
+// ==========================================
+
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 
-/* ================= CORS ================= */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
@@ -12,43 +18,35 @@ export async function OPTIONS() {
   return new NextResponse(null, { headers: corsHeaders })
 }
 
-/* ================= GET DEVICE DATA ================= */
+/* ======================================================
+   GET /api/device-provisions/[id]/data
+====================================================== */
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    /* ---------- Validate Device ID ---------- */
     const { id } = await context.params
     const deviceId = Number(id)
 
-    if (!deviceId || Number.isNaN(deviceId)) {
-      return NextResponse.json(
-        { error: 'Invalid device id' },
-        { status: 400, headers: corsHeaders }
-      )
-    }
+    console.log(`📡 GET /device-provisions/${deviceId}/data`)
 
-    /* ---------- Validate Date Range ---------- */
-    const { searchParams } = new URL(req.url)
-    const startDate = searchParams.get('startDate')
-    const endDate = searchParams.get('endDate')
-
-    if (!startDate || !endDate) {
-      return NextResponse.json(
-        { error: 'Start and end date required' },
-        { status: 400, headers: corsHeaders }
-      )
-    }
-
-    /* ---------- Fetch Device ---------- */
+    // ================= DEVICE + TEMPLATE =================
     const device = await prisma.deviceProvision.findUnique({
       where: { id: deviceId },
       include: {
-        template: { include: { sensors: true } },
-        organization: true,
-        vendor: true,
-        user: true,
+        organization: { select: { name: true } },
+        vendor: { select: { name: true } },
+        user: { select: { name: true, email: true } },
+        template: {
+          include: {
+            solution: {
+              include: {
+                parameters: { orderBy: { id: 'asc' } },
+              },
+            },
+          },
+        },
       },
     })
 
@@ -59,69 +57,90 @@ export async function GET(
       )
     }
 
-    /* ---------- Fetch Historical Data ---------- */
-    const deviceDataRows = await prisma.deviceData.findMany({
-      where: {
-        deviceId,
-        timestamp: {
-          gte: new Date(startDate),
-          lte: new Date(endDate),
-        },
-      },
+    const solutionParams = device.template?.solution?.parameters || []
+
+    // ================= QUERY PARAMS =================
+    const url = new URL(req.url)
+    const startDateStr = url.searchParams.get('startDate')
+    const endDateStr = url.searchParams.get('endDate')
+    const limit = parseInt(url.searchParams.get('limit') || '1000')
+
+    const whereClause: any = { deviceId }
+    if (startDateStr && endDateStr) {
+      whereClause.timestamp = {
+        gte: new Date(startDateStr),
+        lte: new Date(endDateStr),
+      }
+    }
+
+    const totalCount = await prisma.deviceData.count({ where: whereClause })
+
+    const records = await prisma.deviceData.findMany({
+      where: whereClause,
       orderBy: { timestamp: 'desc' },
+      take: limit,
     })
 
-    /* ---------- Normalize RawPayload ---------- */
-    const data = deviceDataRows.map((row) => {
-      const payload = row.rawPayload as Record<string, any> | null
-      const mqttIntVal = payload?.Int_val
+    // ================= TRANSFORM DATA =================
+    // 🔥 DEVICE IS SOURCE OF TRUTH FOR PARAMETER NAMES
+    const transformedData = records.map(record => {
+      const rawPayload = record.rawPayload as any
+      const intVal = rawPayload?.Int_val || {}
 
-      const intVal: Record<string, any> = {}
+      const mappedIntVal: Record<string, any> = {}
 
-      if (mqttIntVal && typeof mqttIntVal === 'object') {
-        Object.entries(mqttIntVal).forEach(([key, value]) => {
-          intVal[key.toLowerCase()] = value
-        })
+      for (const [deviceParam, rawValue] of Object.entries(intVal)) {
+        const templateParam = solutionParams.find(
+          p => p.name.toLowerCase() === deviceParam.toLowerCase()
+        )
+
+        const scaling = templateParam?.scaling || 1
+        let value: any = '-'
+
+        if (rawValue === 'ERROR' || rawValue === 'error') {
+          value = 'ERROR'
+        } else {
+          const num = parseFloat(rawValue as any)
+          value = isNaN(num)
+            ? rawValue
+            : Math.round(num * scaling * 1000) / 1000
+        }
+
+        // 🔑 COLUMN NAME = DEVICE PARAMETER NAME
+        mappedIntVal[deviceParam] = value
       }
 
       return {
-        id: row.id,
-        timestamp: row.timestamp.toISOString(),
-        rssi: row.rssi ?? '-',
-        firmVer: payload?.Firm_Ver ?? row.firmwareVersion ?? '-',
-        intVal,
+        id: record.id,
+        timestamp: record.timestamp?.toISOString() || '',
+        rssi: rawPayload?.RSSI ?? record.rssi ?? 'N/A',
+        firmVer: rawPayload?.Firm_Ver || record.firmwareVersion || '',
+        intVal: mappedIntVal,
       }
     })
 
-    /* ---------- Build Sensor Columns (UNION) ---------- */
-    const sensorSet = new Set<string>()
+    // ================= COLUMN HEADERS =================
+    const firstRow = transformedData[0]
+    const deviceKeys = firstRow ? Object.keys(firstRow.intVal) : []
 
-    data.forEach((row) => {
-      Object.keys(row.intVal || {}).forEach((key) => {
-        sensorSet.add(key)
-      })
-    })
-
-    const templateSensors = device.template?.sensors || []
-
-    const sensorColumns = Array.from(sensorSet).map((key) => {
-      const templateSensor = templateSensors.find(
-        (s) => s.tagName.toLowerCase() === key
+    const sensors = deviceKeys.map(key => {
+      const templateParam = solutionParams.find(
+        p => p.name.toLowerCase() === key.toLowerCase()
       )
 
       return {
-        tagName: key,
-        label: templateSensor?.label ?? key,
-        unit: templateSensor?.unit ?? '',
+        tagName: key,              // DEVICE PARAM NAME
+        label: key,
+        unit: templateParam?.unit || '',
       }
     })
 
-    /* ---------- Final Response ---------- */
+    // ================= RESPONSE =================
     return NextResponse.json(
       {
         success: true,
-        count: data.length,
-
+        count: transformedData.length,
+        data: transformedData,
         deviceSummary: {
           id: device.id,
           imei: device.imeiNumber,
@@ -129,27 +148,25 @@ export async function GET(
           alias: device.deviceAlias,
           status: device.status,
           isOnline: device.isOnline,
-          emoxStatus: device.emoxStatus,
-          template: device.template?.name ?? '-',
-          organization: device.organization?.name ?? '-',
-          vendor: device.vendor?.name ?? '-',
-          user: device.user?.name ?? 'Unknown',
-          userEmail: device.user?.email ?? '-',
-          sensors: sensorColumns,
+          organization: device.organization?.name || '-',
+          vendor: device.vendor?.name || '-',
+          user: device.user?.name || 'Unknown',
+          userEmail: device.user?.email || '-',
+          template: device.template?.name || 'N/A',
+          solution: device.template?.solution?.name || null,
+          sensors, // 🔥 FRONTEND COLUMN HEADERS
         },
-
-        data,
+        pagination: {
+          total: totalCount,
+        },
       },
       { headers: corsHeaders }
     )
-  } catch (error) {
-    console.error('❌ Device data fetch error:', error)
 
+  } catch (error) {
+    console.error('❌ GET /data error:', error)
     return NextResponse.json(
-      {
-        error: 'Failed to fetch device data',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      },
+      { error: 'Failed to fetch data', details: String(error) },
       { status: 500, headers: corsHeaders }
     )
   }

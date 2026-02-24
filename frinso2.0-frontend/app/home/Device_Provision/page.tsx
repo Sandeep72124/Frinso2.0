@@ -89,6 +89,7 @@ interface DeviceProvision {
   imeiNumber: string
   deviceName: string
   deviceAlias: string
+  simNumber?: string
   latitude?: string
   longitude?: string
   status: 'ACTIVE' | 'INACTIVE'
@@ -147,9 +148,10 @@ function DeviceActionMenu({
   }, [])
 const deviceMenuOptions = [
   { label: 'Data', path: 'data', action: 'data' },
-  { label: 'CSV Upload', path: 'csv-upload', action: 'configure' },
+  { label: 'CSV Upload', path: 'modbus/csv-upload', action: 'configure' },
   { label: 'Template Data', path: 'template-data', action: 'configure' },
   { label: 'Modbus', path: 'modbus', action: 'configure' },
+  { label: 'HWRA', path: 'hwra', action: 'configure' },
 ]
 
 
@@ -288,6 +290,7 @@ export default function DeviceProvisionPage() {
     imeiNumber: '',
     deviceName: '',
     deviceAlias: '',
+    simNumber: '',
     latitude: '',
     longitude: '',
     templateId: '',
@@ -391,7 +394,9 @@ async function fetchCurrentUser() {
       url.searchParams.append('userId', currentUser.id.toString())
       url.searchParams.append('userRole', currentUser.role)
 
-      const res = await fetch(url.toString())
+      const res = await fetch(url.toString(), {
+        credentials: 'include'  // ✅ ADDED
+      })
       const data = await res.json()
       
       // Backend already filtered the devices based on role
@@ -407,7 +412,9 @@ async function fetchCurrentUser() {
 
   async function fetchOrganizations() {
     try {
-      const res = await fetch('http://localhost:3000/api/organizations')
+      const res = await fetch('http://localhost:3000/api/organizations', {
+        credentials: 'include',
+      })
       const data = await res.json()
       setOrganizations(data.data || [])
     } catch (error) {
@@ -417,7 +424,9 @@ async function fetchCurrentUser() {
 
   async function fetchVendors() {
     try {
-      const res = await fetch('http://localhost:3000/api/vendors')
+      const res = await fetch('http://localhost:3000/api/vendors', {
+        credentials: 'include',
+      })
       const data = await res.json()
       setVendors(data.vendors || [])
     } catch (error) {
@@ -427,7 +436,9 @@ async function fetchCurrentUser() {
 
   async function fetchUsers() {
     try {
-      const res = await fetch('http://localhost:3000/api/users')
+      const res = await fetch('http://localhost:3000/api/users', {
+        credentials: 'include',
+      })
       const data = await res.json()
       setUsers(data.users || [])
     } catch (error) {
@@ -437,7 +448,9 @@ async function fetchCurrentUser() {
 
   async function fetchTemplates() {
     try {
-      const res = await fetch('http://localhost:3000/api/templates')
+      const res = await fetch('http://localhost:3000/api/templates', {
+        credentials: 'include',
+      })
       const data = await res.json()
       setTemplates(data.templates || [])
     } catch (error) {
@@ -447,7 +460,9 @@ async function fetchCurrentUser() {
 
   async function fetchTagGroups() {
     try {
-      const res = await fetch('http://localhost:3000/api/tag-groups')
+      const res = await fetch('http://localhost:3000/api/tag-groups', {
+        credentials: 'include',
+      })
       const data = await res.json()
       setTagGroups(data.tagGroups || [])
     } catch (error) {
@@ -528,6 +543,7 @@ async function fetchCurrentUser() {
       const res = await fetch('http://localhost:3000/api/device-provisions/bulk-delete', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',  // ✅ Already there
         body: JSON.stringify({ ids: selectedDevices }),
       })
       if (!res.ok) throw new Error('Failed to delete devices')
@@ -552,7 +568,9 @@ async function fetchCurrentUser() {
     }
 
     try {
-      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`)
+      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`, {
+        credentials: 'include'  // ✅ ADDED
+      })
       if (!res.ok) throw new Error('Failed to fetch device status')
       
       const data = await res.json()
@@ -586,6 +604,7 @@ async function fetchCurrentUser() {
       imeiNumber: '',
       deviceName: '',
       deviceAlias: '',
+      simNumber: '',
       latitude: '',
       longitude: '',
       templateId: '',
@@ -605,6 +624,7 @@ async function fetchCurrentUser() {
       imeiNumber: device.imeiNumber,
       deviceName: device.deviceName,
       deviceAlias: device.deviceAlias,
+      simNumber: device.simNumber || '',
       latitude: device.latitude || '',
       longitude: device.longitude || '',
       templateId: device.templateId ? String(device.templateId) : '',
@@ -629,10 +649,10 @@ async function fetchCurrentUser() {
       return
     }
 
-    if (!form.userId || !form.imeiNumber || !form.deviceName || !form.deviceAlias || !form.templateId) {
-      showToast('Please fill all required fields (User, IMEI, Device Name, Device Alias, Template)', 'error')
-      return
-    }
+     if (!form.userId || !form.imeiNumber || !form.deviceName || !form.deviceAlias || !form.simNumber || !form.templateId) {
+    showToast('Please fill all required fields (User, IMEI, Device Name, Device Alias, SIM Number, Template)', 'error')
+    return
+  }
 
     try {
       setLoading(true)
@@ -645,6 +665,7 @@ async function fetchCurrentUser() {
 
       const res = await fetch(url, {
         method,
+        credentials: 'include',  // ✅ Already there
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       })
@@ -667,6 +688,7 @@ async function fetchCurrentUser() {
         imeiNumber: '',
         deviceName: '',
         deviceAlias: '',
+        simNumber:'',
         latitude: '',
         longitude: '',
         templateId: '',
@@ -702,6 +724,7 @@ async function fetchCurrentUser() {
 
       const res = await fetch('http://localhost:3000/api/device-provisions/bulk', {
         method: 'POST',
+        credentials: 'include',  // ✅ Already there
         body: formData,
       })
 
@@ -720,6 +743,7 @@ async function fetchCurrentUser() {
         imeiNumber: '',
         deviceName: '',
         deviceAlias: '',
+        simNumber:'',
         latitude: '',
         longitude: '',
         templateId: '',
@@ -739,6 +763,7 @@ async function fetchCurrentUser() {
     try {
       const res = await fetch(`http://localhost:3000/api/device-provisions/${id}`, {
         method: 'DELETE',
+        credentials: 'include',  // ✅ Already there
       })
 
       if (!res.ok) throw new Error('Failed to delete device')
@@ -797,7 +822,9 @@ async function fetchCurrentUser() {
 
   async function downloadTemplate() {
     try {
-      const res = await fetch('http://localhost:3000/api/device-provisions/template')
+      const res = await fetch('http://localhost:3000/api/device-provisions/template', {
+        credentials: 'include'  // ✅ ADDED
+      })
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       
@@ -1188,11 +1215,25 @@ if (!currentUser) {
                     ORGANIZATION NAME
                   </th>
                 )}
-                {/* Show EMOX STATUS only for ADMIN roles */}
+               
+            {isAdminRole(currentUser.role) && (    <th style={{ 
+  padding: '1rem', 
+  textAlign: 'left', 
+  fontSize: '0.75rem', 
+  fontWeight: '700', 
+  color: '#111827', 
+  textTransform: 'uppercase', 
+  letterSpacing: '0.05em' 
+}}>
+  SIM NUMBER
+</th>
+)}
+ {/* Show EMOX STATUS only for ADMIN roles */}
                 {isAdminRole(currentUser.role) && (
                   <th style={{ padding: '1rem', textAlign: 'center', fontSize: '0.75rem', fontWeight: '700', color: '#111827', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     EMQX STATUS
                   </th>
+                  
                 )}
                 <th style={{ padding: '1rem', textAlign: 'center', fontSize: '0.75rem', fontWeight: '700', color: '#111827', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   DASHBOARD
@@ -1244,7 +1285,13 @@ if (!currentUser) {
                         {device.organizationName || '-'}
                       </td>
                     )}
-                    
+                    {isAdminRole(currentUser.role) && ( <td style={{ 
+  padding: '1rem', 
+  fontSize: '0.875rem', 
+  color: '#6b7280' 
+}}>
+  {device.simNumber || '-'}
+</td>)}
                     {/* EMOX STATUS - Show only for ADMIN roles */}
                     {isAdminRole(currentUser.role) && (
                       <td style={{ padding: '1rem', textAlign: 'center' }}>
@@ -1306,6 +1353,7 @@ if (!currentUser) {
                         )}
                       </td>
                     )}
+                    
 
                     {/* DASHBOARD BUTTON */}
                     <td style={{ padding: '1rem', textAlign: 'center' }}>
@@ -1891,6 +1939,52 @@ if (!currentUser) {
                       }}
                     />
                   </div>
+                  <div>
+  <label style={{ 
+    display: 'block', 
+    fontSize: '0.875rem', 
+    fontWeight: '500', 
+    color: '#374151', 
+    marginBottom: '0.5rem' 
+  }}>
+    SIM Number <span style={{ color: '#dc2626' }}>*</span>
+  </label>
+  <input
+    type="text"
+    placeholder="e.g., 89918740507060221294"
+    value={form.simNumber}
+    onChange={(e) => {
+      // Only allow numbers
+      const value = e.target.value.replace(/\D/g, '')
+      setForm({ ...form, simNumber: value })
+    }}
+    maxLength={20}
+    style={{
+      width: '100%',
+      padding: '0.75rem 1rem',
+      borderRadius: '0.5rem',
+      border: '1px solid #e5e7eb',
+      fontSize: '0.875rem',
+      outline: 'none',
+      transition: 'all 0.2s ease',
+    }}
+    onFocus={(e) => {
+      e.currentTarget.style.borderColor = '#0891b2'
+      e.currentTarget.style.boxShadow = '0 0 0 3px rgba(8, 145, 178, 0.1)'
+    }}
+    onBlur={(e) => {
+      e.currentTarget.style.borderColor = '#e5e7eb'
+      e.currentTarget.style.boxShadow = 'none'
+    }}
+  />
+  <p style={{ 
+    fontSize: '0.75rem', 
+    color: '#6b7280', 
+    marginTop: '0.25rem' 
+  }}>
+    Enter 19-20 digit SIM card number (ICCID)
+  </p>
+</div>
 
                   {/* Latitude and Longitude */}
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
@@ -2164,4 +2258,4 @@ if (!currentUser) {
       )}
     </div>
   )
-}
+} 

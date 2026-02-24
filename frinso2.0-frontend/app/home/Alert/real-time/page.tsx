@@ -1,49 +1,129 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 
-// Predefined sensor options
-const SENSOR_OPTIONS = [
-  { name: "Flow Meter", type: "flow" },
-  { name: "Temperature Sensor", type: "temperature" },
-  { name: "Pressure Sensor", type: "pressure" },
-  { name: "KLD Meter", type: "kld" },
-  { name: "Volume Meter", type: "volume" },
-  { name: "pH Sensor", type: "ph" },
-];
+interface Device {
+  id: number;
+  deviceName: string;
+  deviceAlias: string;
+  imeiNumber: string;
+}
+
+interface Sensor {
+  tagName: string;
+  label: string;
+  unit: string;
+}
+
+interface Alert {
+  id: number;
+  alertName: string;
+  deviceProvisionId: number;
+  deviceName: string;
+  deviceAlias: string;
+  imeiNumber: string;
+  sensorName: string;
+  sensorType: string;
+  operator: string;
+  triggerValue: number;
+  repeatNotification: boolean;
+  email: string;
+  alertStatus: boolean;
+  emailStatus: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface UserInfo {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  organizationId?: number;
+  vendorId?: number;
+}
 
 export default function RealTimeAlertPage() {
   const router = useRouter();
-  const [alerts, setAlerts] = useState<any[]>([]);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [showModal, setShowModal] = useState(false);
-  const [editingAlert, setEditingAlert] = useState<any>(null);
+  const [editingAlert, setEditingAlert] = useState<Alert | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchAlerts();
+  // Fetch current user info
+  const fetchCurrentUser = useCallback(async () => {
+    try {
+      const response = await fetch("http://localhost:3000/api/auth/me", {
+        credentials: "include",
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setCurrentUser(data.user);
+        console.log("✅ Current user:", data.user);
+      }
+    } catch (error) {
+      console.error("Error fetching current user:", error);
+    }
   }, []);
 
-  const fetchAlerts = async () => {
+  // Fetch alerts - backend already filters by RBAC
+  const fetchAlerts = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const response = await fetch("http://localhost:3000/api/alerts/real-time");
+      const response = await fetch("http://localhost:3000/api/alerts/real-time", {
+        credentials: "include",
+      });
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          router.push("/login");
+          return;
+        }
+        throw new Error("Failed to fetch alerts");
+      }
+
       const data = await response.json();
-      setAlerts(data.alerts || []);
+
+      if (data.success) {
+        setAlerts(data.alerts || []);
+        console.log(`✅ Fetched ${data.alerts?.length || 0} real-time alerts`);
+      } else {
+        setError(data.message || "Failed to fetch alerts");
+        setAlerts([]);
+      }
     } catch (error) {
       console.error("Error fetching alerts:", error);
+      setError("Failed to load alerts. Please try again.");
+      setAlerts([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [router]);
 
-  const handleToggle = async (id: number, field: string) => {
+  useEffect(() => {
+    fetchCurrentUser();
+    fetchAlerts();
+  }, [fetchCurrentUser, fetchAlerts]);
+
+  const handleToggle = async (id: number, field: "alertStatus" | "emailStatus") => {
     try {
       const alertItem = alerts.find((a) => a.id === id);
       if (!alertItem) return;
 
+      // Optimistic update
+      setAlerts((prev) =>
+        prev.map((a) => (a.id === id ? { ...a, [field]: !a[field] } : a))
+      );
+
       const response = await fetch(`http://localhost:3000/api/alerts/real-time/${id}`, {
         method: "PATCH",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           [field]: !alertItem[field],
@@ -51,15 +131,19 @@ export default function RealTimeAlertPage() {
       });
 
       if (response.ok) {
-        fetchAlerts();
+        showToast(`${field === "alertStatus" ? "Alert" : "Email"} status updated! ✅`, "success");
       } else {
+        // Revert on failure
+        setAlerts((prev) =>
+          prev.map((a) => (a.id === id ? { ...a, [field]: alertItem[field] } : a))
+        );
         const errorData = await response.json();
-        console.error("Toggle error:", errorData);
-        showToast("Failed to update status! ❌");
+        showToast(errorData.message || "Failed to update status! ❌", "error");
       }
     } catch (error) {
       console.error("Error updating alert:", error);
-      showToast("Failed to update status! ❌");
+      fetchAlerts();
+      showToast("Failed to update status! ❌", "error");
     }
   };
 
@@ -73,30 +157,38 @@ export default function RealTimeAlertPage() {
     try {
       const response = await fetch(`http://localhost:3000/api/alerts/real-time/${id}`, {
         method: "DELETE",
+        credentials: "include",
       });
 
+      const responseData = await response.json();
+
       if (response.ok) {
-        fetchAlerts();
-        showToast("Alert deleted successfully! 🎉");
+        setAlerts((prev) => prev.filter((a) => a.id !== id));
+        showToast("Alert deleted successfully! 🎉", "success");
       } else {
-        const errorData = await response.json();
-        console.error("Delete error:", errorData);
-        showToast("Failed to delete alert! ❌");
+        showToast(responseData.message || "Failed to delete alert! ❌", "error");
       }
     } catch (error) {
       console.error("Error deleting alert:", error);
-      showToast("Failed to delete alert! ❌");
+      showToast("Failed to delete alert! ❌", "error");
     }
   };
 
-  const handleEdit = (alertItem: any) => {
+  const handleEdit = (alertItem: Alert) => {
     setEditingAlert(alertItem);
     setShowModal(true);
   };
 
   const handleExport = async () => {
     try {
-      const response = await fetch("http://localhost:3000/api/alerts/real-time/export");
+      const response = await fetch("http://localhost:3000/api/alerts/real-time/export", {
+        credentials: "include",
+      });
+
+      if (!response.ok) {
+        throw new Error("Export failed");
+      }
+
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -106,20 +198,25 @@ export default function RealTimeAlertPage() {
       a.click();
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
-      showToast("Data exported successfully! 🎉");
+      showToast("Data exported successfully! 🎉", "success");
     } catch (error) {
       console.error("Error exporting data:", error);
+      showToast("Failed to export data! ❌", "error");
     }
   };
 
-  const showToast = (message: string) => {
+  const showToast = (message: string, type: "success" | "error" = "success") => {
     const toast = document.createElement("div");
     toast.textContent = message;
     toast.style.cssText = `
       position: fixed;
       top: 20px;
       right: 20px;
-      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      background: ${
+        type === "success"
+          ? "linear-gradient(135deg, #0891b2 0%, #0e7490 100%)"
+          : "linear-gradient(135deg, #ef4444 0%, #dc2626 100%)"
+      };
       color: white;
       padding: 16px 24px;
       border-radius: 12px;
@@ -127,37 +224,154 @@ export default function RealTimeAlertPage() {
       z-index: 10000;
       animation: slideIn 0.3s ease-out;
       font-weight: 600;
+      font-size: 14px;
     `;
     document.body.appendChild(toast);
     setTimeout(() => {
       toast.style.animation = "slideOut 0.3s ease-in";
-      setTimeout(() => document.body.removeChild(toast), 300);
+      setTimeout(() => {
+        if (document.body.contains(toast)) {
+          document.body.removeChild(toast);
+        }
+      }, 300);
     }, 3000);
   };
 
   const filteredAlerts = alerts.filter(
     (alertItem) =>
-      alertItem.alertName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      alertItem.deviceName.toLowerCase().includes(searchQuery.toLowerCase())
+      alertItem.alertName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      alertItem.deviceName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      alertItem.deviceAlias?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      alertItem.sensorName?.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  const getRoleBadge = (role: string) => {
+    const roleColors: Record<string, string> = {
+      SUPER_ADMIN: "#7c3aed",
+      ORGANIZATION: "#2563eb",
+      SUB_ADMIN: "#0891b2",
+      VENDOR: "#ea580c",
+      END_USER: "#16a34a",
+    };
+    return roleColors[role] || "#6b7280";
+  };
 
   return (
     <div style={{ minHeight: "100vh", background: "#f7fafc", padding: "40px 20px" }}>
       <div style={{ maxWidth: "1400px", margin: "0 auto" }}>
-        {/* Header */}
+        {/* Header with User Info */}
         <div style={{ marginBottom: "30px" }}>
-          <h1
+          <div
             style={{
-              fontSize: "2rem",
-              fontWeight: "bold",
-              color: "#1a202c",
-              marginBottom: "10px",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
+              flexWrap: "wrap",
+              gap: "15px",
             }}
           >
-            Alert &gt; Real Time Alert
-          </h1>
-          <p style={{ color: "#718096" }}>Manage your real-time alerts</p>
+            <div>
+              <h1
+                style={{
+                  fontSize: "2rem",
+                  fontWeight: "bold",
+                  background: "linear-gradient(135deg, #0891b2 0%, #06b6d4 100%)",
+                  WebkitBackgroundClip: "text",
+                  WebkitTextFillColor: "transparent",
+                  marginBottom: "10px",
+                }}
+              >
+                Alert &gt; Real Time Alert
+              </h1>
+              <p style={{ color: "#718096" }}>
+                Manage your real-time device alerts with live MQTT sensor detection
+              </p>
+            </div>
+
+            {currentUser && (
+              <div
+                style={{
+                  background: "white",
+                  padding: "12px 20px",
+                  borderRadius: "12px",
+                  boxShadow: "0 2px 8px rgba(0,0,0,0.08)",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "12px",
+                }}
+              >
+                <div
+                  style={{
+                    width: "40px",
+                    height: "40px",
+                    borderRadius: "50%",
+                    background: "linear-gradient(135deg, #0891b2 0%, #06b6d4 100%)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "white",
+                    fontWeight: "bold",
+                    fontSize: "1.1rem",
+                  }}
+                >
+                  {currentUser.name?.charAt(0).toUpperCase() || "U"}
+                </div>
+                <div>
+                  <p style={{ fontWeight: "600", color: "#1a202c", margin: 0 }}>
+                    {currentUser.name}
+                  </p>
+                  <span
+                    style={{
+                      fontSize: "0.75rem",
+                      background: getRoleBadge(currentUser.role),
+                      color: "white",
+                      padding: "2px 8px",
+                      borderRadius: "4px",
+                      fontWeight: "500",
+                    }}
+                  >
+                    {currentUser.role.replace(/_/g, " ")}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
+
+        {/* Error Message */}
+        {error && (
+          <div
+            style={{
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              color: "#dc2626",
+              padding: "16px 20px",
+              borderRadius: "12px",
+              marginBottom: "20px",
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+            }}
+          >
+            <span>⚠️</span>
+            <span>{error}</span>
+            <button
+              onClick={fetchAlerts}
+              style={{
+                marginLeft: "auto",
+                background: "#dc2626",
+                color: "white",
+                border: "none",
+                padding: "6px 12px",
+                borderRadius: "6px",
+                cursor: "pointer",
+                fontSize: "0.875rem",
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Search and Actions */}
         <div
@@ -170,30 +384,55 @@ export default function RealTimeAlertPage() {
             gap: "15px",
           }}
         >
-          <input
-            type="text"
-            placeholder="Search..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            style={{
-              padding: "12px 20px",
-              borderRadius: "12px",
-              border: "2px solid #e2e8f0",
-              width: "300px",
-              fontSize: "1rem",
-              outline: "none",
-              transition: "all 0.3s ease",
-            }}
-            onFocus={(e) => (e.target.style.borderColor = "#667eea")}
-            onBlur={(e) => (e.target.style.borderColor = "#e2e8f0")}
-          />
+          <div style={{ display: "flex", alignItems: "center", gap: "15px" }}>
+            <input
+              type="text"
+              placeholder="🔍 Search by alert name, device, or sensor..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{
+                padding: "12px 20px",
+                borderRadius: "12px",
+                border: "2px solid #e2e8f0",
+                width: "350px",
+                fontSize: "1rem",
+                outline: "none",
+                transition: "all 0.3s ease",
+              }}
+              onFocus={(e) => (e.target.style.borderColor = "#0891b2")}
+              onBlur={(e) => (e.target.style.borderColor = "#e2e8f0")}
+            />
+            <span style={{ color: "#718096", fontSize: "0.9rem" }}>
+              {filteredAlerts.length} of {alerts.length} alerts
+            </span>
+          </div>
 
           <div style={{ display: "flex", gap: "15px" }}>
+            <button
+              onClick={fetchAlerts}
+              style={{
+                padding: "12px 20px",
+                background: "#f1f5f9",
+                color: "#475569",
+                borderRadius: "12px",
+                border: "none",
+                fontWeight: "600",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                transition: "all 0.3s ease",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "#e2e8f0")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "#f1f5f9")}
+            >
+              🔄 Refresh
+            </button>
             <button
               onClick={handleExport}
               style={{
                 padding: "12px 24px",
-                background: "#0891b2",
+                background: "#10b981",
                 color: "white",
                 borderRadius: "12px",
                 border: "none",
@@ -204,8 +443,8 @@ export default function RealTimeAlertPage() {
                 gap: "8px",
                 transition: "all 0.3s ease",
               }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "#0e7490")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "#0891b2")}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "#059669")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "#10b981")}
             >
               📥 Export Data
             </button>
@@ -216,7 +455,7 @@ export default function RealTimeAlertPage() {
               }}
               style={{
                 padding: "12px 24px",
-                background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
+                background: "linear-gradient(135deg, #0891b2 0%, #0e7490 100%)",
                 color: "white",
                 borderRadius: "12px",
                 border: "none",
@@ -226,13 +465,12 @@ export default function RealTimeAlertPage() {
                 alignItems: "center",
                 gap: "8px",
                 transition: "all 0.3s ease",
+                boxShadow: "0 4px 15px rgba(8, 145, 178, 0.4)",
               }}
-              onMouseEnter={(e) =>
-                (e.currentTarget.style.transform = "translateY(-2px)")
-              }
+              onMouseEnter={(e) => (e.currentTarget.style.transform = "translateY(-2px)")}
               onMouseLeave={(e) => (e.currentTarget.style.transform = "translateY(0)")}
             >
-              ➕ Add New
+              ➕ Add New Alert
             </button>
           </div>
         </div>
@@ -246,87 +484,269 @@ export default function RealTimeAlertPage() {
             overflow: "hidden",
           }}
         >
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ background: "#f8f9fa" }}>
-                <th style={tableHeaderStyle}>S.NO</th>
-                <th style={tableHeaderStyle}>ALERT NAME</th>
-                <th style={tableHeaderStyle}>DEVICE NAME</th>
-                <th style={tableHeaderStyle}>SENSOR NAME</th>
-                <th style={tableHeaderStyle}>ALERT STATUS</th>
-                <th style={tableHeaderStyle}>EMAIL STATUS</th>
-                <th style={tableHeaderStyle}>ACTION</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: "40px" }}>
-                    Loading...
-                  </td>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "1000px" }}>
+              <thead>
+                <tr style={{ background: "linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)" }}>
+                  <th style={tableHeaderStyle}>S.NO</th>
+                  <th style={tableHeaderStyle}>ALERT NAME</th>
+                  <th style={tableHeaderStyle}>DEVICE</th>
+                  <th style={tableHeaderStyle}>SENSOR</th>
+                  <th style={tableHeaderStyle}>CONDITION</th>
+                  <th style={tableHeaderStyle}>EMAIL</th>
+                  <th style={tableHeaderStyle}>ALERT</th>
+                  <th style={tableHeaderStyle}>EMAIL</th>
+                  <th style={tableHeaderStyle}>ACTIONS</th>
                 </tr>
-              ) : filteredAlerts.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: "40px", color: "#718096" }}>
-                    No alerts found
-                  </td>
-                </tr>
-              ) : (
-                filteredAlerts.map((alertItem, index) => (
-                  <tr
-                    key={alertItem.id}
-                    style={{
-                      borderBottom: "1px solid #e2e8f0",
-                      transition: "all 0.2s ease",
-                    }}
-                    onMouseEnter={(e) =>
-                      (e.currentTarget.style.background = "#f7fafc")
-                    }
-                    onMouseLeave={(e) => (e.currentTarget.style.background = "white")}
-                  >
-                    <td style={tableCellStyle}>{index + 1}</td>
-                    <td style={tableCellStyle}>{alertItem.alertName}</td>
-                    <td style={tableCellStyle}>{alertItem.deviceName}</td>
-                    <td style={tableCellStyle}>{alertItem.sensorName}</td>
-                    <td style={tableCellStyle}>
-                      <ToggleSwitch
-                        checked={alertItem.alertStatus}
-                        onChange={() => handleToggle(alertItem.id, "alertStatus")}
-                      />
-                    </td>
-                    <td style={tableCellStyle}>
-                      <ToggleSwitch
-                        checked={alertItem.emailStatus}
-                        onChange={() => handleToggle(alertItem.id, "emailStatus")}
-                      />
-                    </td>
-                    <td style={tableCellStyle}>
-                      <div style={{ display: "flex", gap: "10px", justifyContent: "center" }}>
-                        <button
-                          onClick={() => handleEdit(alertItem)}
-                          style={actionButtonStyle}
-                        >
-                          ✏️
-                        </button>
-                        <button
-                          onClick={() => handleDelete(alertItem.id)}
-                          style={{ ...actionButtonStyle, color: "#ef4444" }}
-                        >
-                          🗑️
-                        </button>
+              </thead>
+              <tbody>
+                {loading ? (
+                  <tr>
+                    <td colSpan={9} style={{ textAlign: "center", padding: "60px" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: "15px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: "40px",
+                            height: "40px",
+                            border: "4px solid #e2e8f0",
+                            borderTopColor: "#0891b2",
+                            borderRadius: "50%",
+                            animation: "spin 1s linear infinite",
+                          }}
+                        />
+                        <span style={{ color: "#718096" }}>Loading alerts...</span>
                       </div>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : filteredAlerts.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} style={{ textAlign: "center", padding: "60px" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: "15px",
+                        }}
+                      >
+                        <span style={{ fontSize: "3rem" }}>📭</span>
+                        <p style={{ color: "#718096", margin: 0 }}>
+                          {searchQuery ? "No alerts match your search" : "No real-time alerts found"}
+                        </p>
+                        {!searchQuery && (
+                          <button
+                            onClick={() => setShowModal(true)}
+                            style={{
+                              padding: "10px 20px",
+                              background: "linear-gradient(135deg, #0891b2 0%, #0e7490 100%)",
+                              color: "white",
+                              border: "none",
+                              borderRadius: "8px",
+                              fontWeight: "600",
+                              cursor: "pointer",
+                            }}
+                          >
+                            Create Your First Alert
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  filteredAlerts.map((alertItem, index) => (
+                    <tr
+                      key={alertItem.id}
+                      style={{
+                        borderBottom: "1px solid #e2e8f0",
+                        transition: "all 0.2s ease",
+                      }}
+                      onMouseEnter={(e) => (e.currentTarget.style.background = "#fafafa")}
+                      onMouseLeave={(e) => (e.currentTarget.style.background = "white")}
+                    >
+                      <td style={tableCellStyle}>
+                        <span
+                          style={{
+                            background: "#f1f5f9",
+                            padding: "4px 10px",
+                            borderRadius: "6px",
+                            fontWeight: "600",
+                            fontSize: "0.875rem",
+                          }}
+                        >
+                          {index + 1}
+                        </span>
+                      </td>
+                      <td style={{ ...tableCellStyle, textAlign: "left" }}>
+                        <span style={{ fontWeight: "600", color: "#1a202c" }}>
+                          {alertItem.alertName}
+                        </span>
+                      </td>
+                      <td style={{ ...tableCellStyle, textAlign: "left" }}>
+                        <div>
+                          <p style={{ fontWeight: "500", margin: 0, color: "#1a202c" }}>
+                            {alertItem.deviceAlias || alertItem.deviceName || "Unknown Device"}
+                          </p>
+                          <p style={{ fontSize: "0.75rem", color: "#718096", margin: 0 }}>
+                            IMEI: {alertItem.imeiNumber || "N/A"}
+                          </p>
+                        </div>
+                      </td>
+                      <td style={tableCellStyle}>
+                        <span
+                          style={{
+                            background: "#dbeafe",
+                            color: "#1e40af",
+                            padding: "4px 10px",
+                            borderRadius: "6px",
+                            fontSize: "0.875rem",
+                            fontWeight: "600",
+                          }}
+                        >
+                          {alertItem.sensorName}
+                        </span>
+                      </td>
+                      <td style={tableCellStyle}>
+                        <span
+                          style={{
+                            fontFamily: "monospace",
+                            fontSize: "0.9rem",
+                            color: "#0891b2",
+                            fontWeight: "600",
+                            background: "#ecfeff",
+                            padding: "4px 10px",
+                            borderRadius: "6px",
+                          }}
+                        >
+                          {alertItem.operator} {alertItem.triggerValue}
+                        </span>
+                      </td>
+                      <td style={tableCellStyle}>
+                        <div
+                          style={{
+                            fontSize: "0.8rem",
+                            color: "#4a5568",
+                            maxWidth: "150px",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                          title={alertItem.email}
+                        >
+                          {alertItem.email}
+                        </div>
+                      </td>
+                      <td style={tableCellStyle}>
+                        <ToggleSwitch
+                          checked={alertItem.alertStatus}
+                          onChange={() => handleToggle(alertItem.id, "alertStatus")}
+                        />
+                      </td>
+                      <td style={tableCellStyle}>
+                        <ToggleSwitch
+                          checked={alertItem.emailStatus}
+                          onChange={() => handleToggle(alertItem.id, "emailStatus")}
+                        />
+                      </td>
+                      <td style={tableCellStyle}>
+                        <div style={{ display: "flex", gap: "8px", justifyContent: "center" }}>
+                          <button
+                            onClick={() => handleEdit(alertItem)}
+                            style={{
+                              ...actionButtonStyle,
+                              background: "#eff6ff",
+                            }}
+                            title="Edit Alert"
+                            onMouseEnter={(e) => (e.currentTarget.style.background = "#dbeafe")}
+                            onMouseLeave={(e) => (e.currentTarget.style.background = "#eff6ff")}
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            onClick={() => handleDelete(alertItem.id)}
+                            style={{
+                              ...actionButtonStyle,
+                              background: "#fef2f2",
+                            }}
+                            title="Delete Alert"
+                            onMouseEnter={(e) => (e.currentTarget.style.background = "#fecaca")}
+                            onMouseLeave={(e) => (e.currentTarget.style.background = "#fef2f2")}
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
+
+        {/* Summary Stats */}
+        {!loading && alerts.length > 0 && (
+          <div
+            style={{
+              marginTop: "20px",
+              display: "flex",
+              gap: "15px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div
+              style={{
+                padding: "15px 25px",
+                background: "white",
+                borderRadius: "12px",
+                boxShadow: "0 2px 8px rgba(0,0,0,0.1)",
+              }}
+            >
+              <div style={{ fontSize: "0.875rem", color: "#718096" }}>Total Alerts</div>
+              <div style={{ fontSize: "1.5rem", fontWeight: "700", color: "#1a202c" }}>
+                {alerts.length}
+              </div>
+            </div>
+            <div
+              style={{
+                padding: "15px 25px",
+                background: "white",
+                borderRadius: "12px",
+                boxShadow: "0 2px 8px rgba(0,0,0,0.1)",
+              }}
+            >
+              <div style={{ fontSize: "0.875rem", color: "#718096" }}>Active Alerts</div>
+              <div style={{ fontSize: "1.5rem", fontWeight: "700", color: "#10b981" }}>
+                {alerts.filter((a) => a.alertStatus).length}
+              </div>
+            </div>
+            <div
+              style={{
+                padding: "15px 25px",
+                background: "white",
+                borderRadius: "12px",
+                boxShadow: "0 2px 8px rgba(0,0,0,0.1)",
+              }}
+            >
+              <div style={{ fontSize: "0.875rem", color: "#718096" }}>Email Enabled</div>
+              <div style={{ fontSize: "1.5rem", fontWeight: "700", color: "#0891b2" }}>
+                {alerts.filter((a) => a.emailStatus).length}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {showModal && (
         <AlertModal
           alertData={editingAlert}
+          currentUser={currentUser}
           onClose={() => {
             setShowModal(false);
             setEditingAlert(null);
@@ -336,13 +756,62 @@ export default function RealTimeAlertPage() {
             setShowModal(false);
             setEditingAlert(null);
             showToast(
-              editingAlert
-                ? "Alert updated successfully! 🎉"
-                : "Alert created successfully! 🎉"
+              editingAlert ? "Alert updated successfully! 🎉" : "Alert created successfully! 🎉",
+              "success"
             );
           }}
         />
       )}
+
+      {/* Keyframe animations */}
+      <style jsx global>{`
+        @keyframes slideIn {
+          from {
+            transform: translateX(100%);
+            opacity: 0;
+          }
+          to {
+            transform: translateX(0);
+            opacity: 1;
+          }
+        }
+        @keyframes slideOut {
+          from {
+            transform: translateX(0);
+            opacity: 1;
+          }
+          to {
+            transform: translateX(100%);
+            opacity: 0;
+          }
+        }
+        @keyframes fadeIn {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+        @keyframes slideUp {
+          from {
+            transform: translateY(30px);
+            opacity: 0;
+          }
+          to {
+            transform: translateY(0);
+            opacity: 1;
+          }
+        }
+        @keyframes spin {
+          from {
+            transform: rotate(0deg);
+          }
+          to {
+            transform: rotate(360deg);
+          }
+        }
+      `}</style>
     </div>
   );
 }
@@ -354,11 +823,12 @@ const ToggleSwitch = ({ checked, onChange }: { checked: boolean; onChange: () =>
     style={{
       width: "50px",
       height: "26px",
-      background: checked ? "#10b981" : "#cbd5e0",
+      background: checked ? "linear-gradient(135deg, #10b981 0%, #059669 100%)" : "#cbd5e0",
       borderRadius: "13px",
       position: "relative",
       cursor: "pointer",
       transition: "all 0.3s ease",
+      boxShadow: checked ? "0 2px 8px rgba(16, 185, 129, 0.4)" : "none",
     }}
   >
     <div
@@ -380,10 +850,12 @@ const ToggleSwitch = ({ checked, onChange }: { checked: boolean; onChange: () =>
 // Alert Modal Component
 const AlertModal = ({
   alertData,
+  currentUser,
   onClose,
   onSuccess,
 }: {
-  alertData: any;
+  alertData: Alert | null;
+  currentUser: UserInfo | null;
   onClose: () => void;
   onSuccess: () => void;
 }) => {
@@ -393,33 +865,146 @@ const AlertModal = ({
     sensorName: alertData?.sensorName || "",
     sensorType: alertData?.sensorType || "",
     operator: alertData?.operator || "",
-    triggerValue: alertData?.triggerValue || "",
+    triggerValue: alertData?.triggerValue?.toString() || "",
     repeatNotification: alertData?.repeatNotification || false,
     email: alertData?.email || "",
   });
 
-  const [devices, setDevices] = useState<any[]>([]);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [availableSensors, setAvailableSensors] = useState<Sensor[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(true);
+  const [loadingSensors, setLoadingSensors] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     fetchDevices();
   }, []);
 
+  useEffect(() => {
+    if (formData.deviceProvisionId) {
+      fetchSensorsForDevice(parseInt(formData.deviceProvisionId));
+    } else {
+      setAvailableSensors([]);
+    }
+  }, [formData.deviceProvisionId]);
+
+  // Fetch devices - backend returns only devices the user has access to
   const fetchDevices = async () => {
+    setLoadingDevices(true);
     try {
-      const response = await fetch("http://localhost:3000/api/device-provisions");
+      const response = await fetch("http://localhost:3000/api/device-provisions", {
+        credentials: "include",
+      });
+
       const data = await response.json();
-      setDevices(data.devices || []);
+
+      if (data.success) {
+        setDevices(data.devices || []);
+        console.log(`✅ Fetched ${data.devices?.length || 0} accessible devices`);
+      } else {
+        console.error("❌ Failed to fetch devices:", data.message);
+        setDevices([]);
+      }
     } catch (error) {
-      console.error("❌ FETCH DEVICES ERROR:", error);
+      console.error("❌ Error fetching devices:", error);
+      setDevices([]);
     } finally {
       setLoadingDevices(false);
     }
   };
 
+  // Fetch MQTT sensors for device
+  const fetchSensorsForDevice = async (deviceId: number) => {
+    setLoadingSensors(true);
+    try {
+      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data?limit=100`, {
+        credentials: "include",
+      });
+
+      if (!res.ok) {
+        setAvailableSensors([]);
+        return;
+      }
+
+      const result = await res.json();
+      const sensorsMap = new Map<string, Sensor>();
+
+      // Extract sensors from deviceSummary
+      result.deviceSummary?.sensors?.forEach((sensor: any) => {
+        if (!sensorsMap.has(sensor.tagName)) {
+          sensorsMap.set(sensor.tagName, {
+            tagName: sensor.tagName,
+            label: sensor.label || sensor.tagName,
+            unit: sensor.unit || "",
+          });
+        }
+      });
+
+      // Extract from data records' intVal
+      result.data?.forEach((record: any) => {
+        if (record.intVal) {
+          Object.keys(record.intVal).forEach((key) => {
+            if (!sensorsMap.has(key)) {
+              sensorsMap.set(key, {
+                tagName: key,
+                label: key,
+                unit: "",
+              });
+            }
+          });
+        }
+      });
+
+      const sensors = Array.from(sensorsMap.values()).sort((a, b) =>
+        a.tagName.localeCompare(b.tagName)
+      );
+
+      setAvailableSensors(sensors);
+      console.log(`✅ Auto-detected ${sensors.length} MQTT sensors`);
+    } catch (error) {
+      console.error("Failed to fetch sensors:", error);
+      setAvailableSensors([]);
+    } finally {
+      setLoadingSensors(false);
+    }
+  };
+
+  const validateForm = (): boolean => {
+    const newErrors: Record<string, string> = {};
+
+    if (!formData.alertName.trim()) {
+      newErrors.alertName = "Alert name is required";
+    }
+    if (!alertData && !formData.deviceProvisionId) {
+      newErrors.deviceProvisionId = "Please select a device";
+    }
+    if (!formData.sensorName) {
+      newErrors.sensorName = "Please select a sensor";
+    }
+    if (!formData.operator) {
+      newErrors.operator = "Please select an operator";
+    }
+    if (!formData.triggerValue) {
+      newErrors.triggerValue = "Trigger value is required";
+    }
+    if (!formData.email.trim()) {
+      newErrors.email = "Email is required";
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
+      newErrors.email = "Invalid email format";
+    }
+
+    setErrors(newErrors);
+    return Object.keys(newErrors).length === 0;
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!validateForm()) {
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -429,43 +1014,55 @@ const AlertModal = ({
 
       const method = alertData ? "PATCH" : "POST";
 
+      const selectedSensor = availableSensors.find((s) => s.tagName === formData.sensorName);
+
+      const payload: any = {
+        alertName: formData.alertName.trim(),
+        sensorName: formData.sensorName,
+        sensorType: selectedSensor?.tagName || formData.sensorName,
+        operator: formData.operator,
+        triggerValue: parseFloat(formData.triggerValue),
+        repeatNotification: formData.repeatNotification,
+        email: formData.email.trim(),
+      };
+
+      // Only include deviceProvisionId for POST requests
+      if (method === "POST") {
+        payload.deviceProvisionId = parseInt(formData.deviceProvisionId);
+      }
+
+      console.log("📤 Submitting:", method, url, payload);
+
       const response = await fetch(url, {
         method,
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          alertName: formData.alertName,
-          deviceProvisionId: parseInt(formData.deviceProvisionId),
-          sensorName: formData.sensorName,
-          sensorType: formData.sensorType,
-          operator: formData.operator,
-          triggerValue: formData.triggerValue,
-          repeatNotification: formData.repeatNotification,
-          email: formData.email,
-        }),
+        body: JSON.stringify(payload),
       });
 
-      if (response.ok) {
+      const responseData = await response.json();
+      console.log("📥 Response:", responseData);
+
+      if (response.ok && responseData.success) {
         onSuccess();
       } else {
-        const responseData = await response.json();
-        console.error("Error response:", responseData);
-        window.alert(responseData.message || "Failed to save alert");
+        setErrors({ submit: responseData.message || "Failed to save alert" });
       }
     } catch (error) {
       console.error("Error saving alert:", error);
-      window.alert("Failed to save alert");
+      setErrors({ submit: "Failed to save alert. Please try again." });
     } finally {
       setSubmitting(false);
     }
   };
 
   const operators = [
-    { value: ">", label: "Greater than >" },
-    { value: ">=", label: "Greater than equal >=" },
-    { value: "<", label: "Less than <" },
-    { value: "<=", label: "Less than equal <=" },
-    { value: "==", label: "Equal ==" },
-    { value: "!=", label: "Not equal !=" },
+    { value: ">", label: "Greater than (>)" },
+    { value: ">=", label: "Greater than or equal (≥)" },
+    { value: "<", label: "Less than (<)" },
+    { value: "<=", label: "Less than or equal (≤)" },
+    { value: "==", label: "Equal to (=)" },
+    { value: "!=", label: "Not equal to (≠)" },
   ];
 
   return (
@@ -476,185 +1073,371 @@ const AlertModal = ({
         left: 0,
         right: 0,
         bottom: 0,
-        background: "rgba(0,0,0,0.5)",
+        background: "rgba(0,0,0,0.6)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         zIndex: 1000,
         animation: "fadeIn 0.3s ease-out",
+        backdropFilter: "blur(4px)",
       }}
       onClick={onClose}
     >
       <div
         style={{
           background: "white",
-          borderRadius: "20px",
-          padding: "30px",
-          maxWidth: "600px",
-          width: "90%",
+          borderRadius: "24px",
+          padding: "32px",
+          maxWidth: "550px",
+          width: "95%",
           maxHeight: "90vh",
           overflow: "auto",
           animation: "slideUp 0.3s ease-out",
+          boxShadow: "0 25px 50px rgba(0,0,0,0.25)",
         }}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Modal Header */}
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            marginBottom: "25px",
+            marginBottom: "28px",
+            paddingBottom: "20px",
+            borderBottom: "1px solid #e2e8f0",
           }}
         >
-          <h2 style={{ fontSize: "1.5rem", fontWeight: "bold" }}>
-            {alertData ? "Edit Alert" : "Alert Creation"}
-          </h2>
+          <div>
+            <h2
+              style={{
+                fontSize: "1.5rem",
+                fontWeight: "bold",
+                margin: 0,
+                background: "linear-gradient(135deg, #0891b2 0%, #06b6d4 100%)",
+                WebkitBackgroundClip: "text",
+                WebkitTextFillColor: "transparent",
+              }}
+            >
+              {alertData ? "✏️ Edit Alert" : "➕ Create New Alert"}
+            </h2>
+            <p style={{ fontSize: "0.875rem", color: "#718096", margin: "4px 0 0 0" }}>
+              {alertData ? "Update alert configuration" : "Set up a new real-time alert"}
+            </p>
+          </div>
           <button
             onClick={onClose}
             style={{
-              background: "none",
+              background: "#f1f5f9",
               border: "none",
-              fontSize: "1.5rem",
+              width: "36px",
+              height: "36px",
+              borderRadius: "50%",
+              fontSize: "1.2rem",
               cursor: "pointer",
-              color: "#718096",
+              color: "#64748b",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              transition: "all 0.2s ease",
             }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = "#e2e8f0")}
+            onMouseLeave={(e) => (e.currentTarget.style.background = "#f1f5f9")}
           >
             ✕
           </button>
         </div>
 
-        <form onSubmit={handleSubmit}>
-          <input
-            type="text"
-            placeholder="Alert Name"
-            value={formData.alertName}
-            onChange={(e) => setFormData({ ...formData, alertName: e.target.value })}
-            style={inputStyle}
-            required
-          />
-
-          <select
-            value={formData.deviceProvisionId}
-            onChange={(e) =>
-              setFormData({ ...formData, deviceProvisionId: e.target.value })
-            }
-            style={inputStyle}
-            required
-            disabled={loadingDevices}
-          >
-            <option value="">
-              {loadingDevices ? "Loading devices..." : "Select Device"}
-            </option>
-
-            {devices.map((device) => (
-              <option key={device.id} value={device.id}>
-                {device.deviceAlias} — {device.imeiNumber}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={formData.sensorName}
-            onChange={(e) => {
-              const selectedSensor = SENSOR_OPTIONS.find(s => s.name === e.target.value);
-              setFormData({ 
-                ...formData, 
-                sensorName: e.target.value,
-                sensorType: selectedSensor?.type || ""
-              });
+        {/* Error Banner */}
+        {errors.submit && (
+          <div
+            style={{
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              color: "#dc2626",
+              padding: "12px 16px",
+              borderRadius: "10px",
+              marginBottom: "20px",
+              fontSize: "0.875rem",
             }}
-            style={inputStyle}
-            required
           >
-            <option value="">Select Sensor</option>
-            {SENSOR_OPTIONS.map((sensor) => (
-              <option key={sensor.name} value={sensor.name}>
-                {sensor.name}
+            ⚠️ {errors.submit}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit}>
+          {/* Alert Name */}
+          <div style={{ marginBottom: "20px" }}>
+            <label style={labelStyle}>Alert Name *</label>
+            <input
+              type="text"
+              placeholder="e.g., High Temperature Alert"
+              value={formData.alertName}
+              onChange={(e) => {
+                setFormData({ ...formData, alertName: e.target.value });
+                if (errors.alertName) setErrors({ ...errors, alertName: "" });
+              }}
+              style={{
+                ...inputStyle,
+                borderColor: errors.alertName ? "#ef4444" : "#e2e8f0",
+              }}
+            />
+            {errors.alertName && <span style={errorStyle}>{errors.alertName}</span>}
+          </div>
+
+          {/* Device Selection */}
+          <div style={{ marginBottom: "20px" }}>
+            <label style={labelStyle}>
+              Device *
+              {devices.length > 0 && (
+                <span style={{ fontWeight: "normal", color: "#718096", marginLeft: "8px" }}>
+                  ({devices.length} available)
+                </span>
+              )}
+            </label>
+            <select
+              value={formData.deviceProvisionId}
+              onChange={(e) => {
+                setFormData({
+                  ...formData,
+                  deviceProvisionId: e.target.value,
+                  sensorName: "",
+                  sensorType: "",
+                });
+                if (errors.deviceProvisionId) setErrors({ ...errors, deviceProvisionId: "" });
+              }}
+              style={{
+                ...inputStyle,
+                borderColor: errors.deviceProvisionId ? "#ef4444" : "#e2e8f0",
+                cursor: loadingDevices || !!alertData ? "not-allowed" : "pointer",
+                background: loadingDevices || !!alertData ? "#f8fafc" : "white",
+              }}
+              disabled={loadingDevices || !!alertData}
+            >
+              <option value="">
+                {loadingDevices
+                  ? "Loading your devices..."
+                  : devices.length === 0
+                  ? "No devices available"
+                  : "Select a device"}
               </option>
-            ))}
-          </select>
+              {devices.map((device) => (
+                <option key={device.id} value={device.id}>
+                  {device.deviceAlias || device.deviceName} — {device.imeiNumber}
+                </option>
+              ))}
+            </select>
+            {alertData && (
+              <p style={{ fontSize: "0.8rem", color: "#0891b2", margin: "6px 0 0 0" }}>
+                ⚠️ Device cannot be changed when editing
+              </p>
+            )}
+            {errors.deviceProvisionId && <span style={errorStyle}>{errors.deviceProvisionId}</span>}
+          </div>
 
-          <select
-            value={formData.operator}
-            onChange={(e) => setFormData({ ...formData, operator: e.target.value })}
-            style={inputStyle}
-            required
-          >
-            <option value="">Select Operator</option>
-            {operators.map((op) => (
-              <option key={op.value} value={op.value}>
-                {op.label}
+          {/* Sensor Selection */}
+          <div style={{ marginBottom: "20px" }}>
+            <label style={labelStyle}>Sensor (MQTT Live) *</label>
+            <select
+              value={formData.sensorName}
+              onChange={(e) => {
+                const selectedSensor = availableSensors.find((s) => s.tagName === e.target.value);
+                setFormData({
+                  ...formData,
+                  sensorName: e.target.value,
+                  sensorType: selectedSensor?.tagName || "",
+                });
+                if (errors.sensorName) setErrors({ ...errors, sensorName: "" });
+              }}
+              style={{
+                ...inputStyle,
+                borderColor: errors.sensorName ? "#ef4444" : "#e2e8f0",
+                cursor: loadingSensors || !formData.deviceProvisionId ? "not-allowed" : "pointer",
+                background: loadingSensors || !formData.deviceProvisionId ? "#f8fafc" : "white",
+              }}
+              disabled={loadingSensors || !formData.deviceProvisionId}
+            >
+              <option value="">
+                {!formData.deviceProvisionId
+                  ? "Select device first"
+                  : loadingSensors
+                  ? "🔄 Loading MQTT sensors..."
+                  : availableSensors.length === 0
+                  ? "⚠️ No MQTT data available yet"
+                  : "Select a sensor"}
               </option>
-            ))}
-          </select>
+              {availableSensors.map((sensor) => (
+                <option key={sensor.tagName} value={sensor.tagName}>
+                  {sensor.label} ({sensor.tagName}) {sensor.unit && `- ${sensor.unit}`}
+                </option>
+              ))}
+            </select>
+            {errors.sensorName && <span style={errorStyle}>{errors.sensorName}</span>}
+          </div>
 
-          <input
-            type="number"
-            placeholder="Trigger Value"
-            value={formData.triggerValue}
-            onChange={(e) => setFormData({ ...formData, triggerValue: e.target.value })}
-            style={inputStyle}
-            required
-          />
+          {/* Operator & Trigger Value Row */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px", marginBottom: "20px" }}>
+            <div>
+              <label style={labelStyle}>Operator *</label>
+              <select
+                value={formData.operator}
+                onChange={(e) => {
+                  setFormData({ ...formData, operator: e.target.value });
+                  if (errors.operator) setErrors({ ...errors, operator: "" });
+                }}
+                style={{
+                  ...inputStyle,
+                  marginBottom: 0,
+                  borderColor: errors.operator ? "#ef4444" : "#e2e8f0",
+                }}
+              >
+                <option value="">Select</option>
+                {operators.map((op) => (
+                  <option key={op.value} value={op.value}>
+                    {op.label}
+                  </option>
+                ))}
+              </select>
+              {errors.operator && <span style={errorStyle}>{errors.operator}</span>}
+            </div>
 
+            <div>
+              <label style={labelStyle}>Trigger Value *</label>
+              <input
+                type="number"
+                placeholder="e.g., 100"
+                value={formData.triggerValue}
+                onChange={(e) => {
+                  setFormData({ ...formData, triggerValue: e.target.value });
+                  if (errors.triggerValue) setErrors({ ...errors, triggerValue: "" });
+                }}
+                style={{
+                  ...inputStyle,
+                  marginBottom: 0,
+                  borderColor: errors.triggerValue ? "#ef4444" : "#e2e8f0",
+                }}
+                step="any"
+              />
+              {errors.triggerValue && <span style={errorStyle}>{errors.triggerValue}</span>}
+            </div>
+          </div>
+
+          {/* Condition Preview */}
+          {formData.sensorName && formData.operator && formData.triggerValue && (
+            <div
+              style={{
+                padding: "12px 16px",
+                background: "#ecfeff",
+                border: "1px solid #a5f3fc",
+                borderRadius: "10px",
+                marginBottom: "20px",
+                fontSize: "0.875rem",
+                color: "#0e7490",
+              }}
+            >
+              📊 Alert triggers when: <strong>{formData.sensorName}</strong>{" "}
+              <strong>{formData.operator}</strong> <strong>{formData.triggerValue}</strong>
+            </div>
+          )}
+
+          {/* Email */}
+          <div style={{ marginBottom: "20px" }}>
+            <label style={labelStyle}>Notification Email *</label>
+            <input
+              type="email"
+              placeholder="email@example.com"
+              value={formData.email}
+              onChange={(e) => {
+                setFormData({ ...formData, email: e.target.value });
+                if (errors.email) setErrors({ ...errors, email: "" });
+              }}
+              style={{
+                ...inputStyle,
+                borderColor: errors.email ? "#ef4444" : "#e2e8f0",
+              }}
+            />
+            {errors.email && <span style={errorStyle}>{errors.email}</span>}
+          </div>
+
+          {/* Repeat Notification Toggle */}
           <div
             style={{
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              marginBottom: "20px",
+              padding: "16px",
+              background: "#f8fafc",
+              borderRadius: "12px",
+              marginBottom: "24px",
             }}
           >
-            <label style={{ fontSize: "1rem", color: "#4a5568" }}>
-              Repeat Alert Notification
-            </label>
-            <input
-              type="checkbox"
+            <div>
+              <label style={{ fontSize: "1rem", color: "#1a202c", fontWeight: "500" }}>
+                Repeat Alert Notification
+              </label>
+              <p style={{ fontSize: "0.8rem", color: "#718096", margin: "4px 0 0 0" }}>
+                Send notification every time condition is met
+              </p>
+            </div>
+            <ToggleSwitch
               checked={formData.repeatNotification}
-              onChange={(e) =>
-                setFormData({ ...formData, repeatNotification: e.target.checked })
+              onChange={() =>
+                setFormData({ ...formData, repeatNotification: !formData.repeatNotification })
               }
-              style={{ width: "20px", height: "20px", cursor: "pointer" }}
             />
           </div>
 
-          <input
-            type="email"
-            placeholder="Email"
-            value={formData.email}
-            onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-            style={inputStyle}
-            required
-          />
-
+          {/* Submit Button */}
           <button
             type="submit"
             disabled={submitting}
             style={{
               width: "100%",
-              padding: "14px",
-              background: submitting 
-                ? "#94a3b8" 
+              padding: "16px",
+              background: submitting
+                ? "#94a3b8"
                 : "linear-gradient(135deg, #0891b2 0%, #0e7490 100%)",
               color: "white",
               border: "none",
-              borderRadius: "12px",
+              borderRadius: "14px",
               fontSize: "1.1rem",
-              fontWeight: "600",
+              fontWeight: "700",
               cursor: submitting ? "not-allowed" : "pointer",
-              marginTop: "20px",
               transition: "all 0.3s ease",
+              boxShadow: submitting ? "none" : "0 4px 15px rgba(8, 145, 178, 0.4)",
             }}
             onMouseEnter={(e) => {
               if (!submitting) {
                 e.currentTarget.style.transform = "translateY(-2px)";
+                e.currentTarget.style.boxShadow = "0 8px 25px rgba(8, 145, 178, 0.5)";
               }
             }}
             onMouseLeave={(e) => {
               e.currentTarget.style.transform = "translateY(0)";
+              e.currentTarget.style.boxShadow = submitting
+                ? "none"
+                : "0 4px 15px rgba(8, 145, 178, 0.4)";
             }}
           >
-            {submitting ? "Saving..." : (alertData ? "Update Alert" : "Create Alert")}
+            {submitting ? (
+              <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "10px" }}>
+                <span
+                  style={{
+                    width: "20px",
+                    height: "20px",
+                    border: "2px solid rgba(255,255,255,0.3)",
+                    borderTopColor: "white",
+                    borderRadius: "50%",
+                    animation: "spin 1s linear infinite",
+                  }}
+                />
+                Saving...
+              </span>
+            ) : alertData ? (
+              "✅ Update Alert"
+            ) : (
+              "➕ Create Alert"
+            )}
           </button>
         </form>
       </div>
@@ -663,81 +1446,56 @@ const AlertModal = ({
 };
 
 // Styles
-const tableHeaderStyle = {
-  padding: "16px",
-  textAlign: "left" as const,
+const tableHeaderStyle: React.CSSProperties = {
+  padding: "16px 12px",
+  textAlign: "center",
   fontWeight: "700",
-  fontSize: "0.875rem",
-  color: "#4a5568",
-  textTransform: "uppercase" as const,
+  fontSize: "0.75rem",
+  color: "#64748b",
+  textTransform: "uppercase",
   letterSpacing: "0.05em",
+  whiteSpace: "nowrap",
 };
 
-const tableCellStyle = {
-  padding: "16px",
-  textAlign: "center" as const,
+const tableCellStyle: React.CSSProperties = {
+  padding: "16px 12px",
+  textAlign: "center",
   color: "#1a202c",
+  fontSize: "0.9rem",
 };
 
-const actionButtonStyle = {
-  background: "none",
+const actionButtonStyle: React.CSSProperties = {
   border: "none",
-  fontSize: "1.2rem",
+  fontSize: "1rem",
   cursor: "pointer",
-  padding: "8px",
+  padding: "8px 10px",
   borderRadius: "8px",
   transition: "all 0.2s ease",
 };
 
-const inputStyle = {
+const inputStyle: React.CSSProperties = {
   width: "100%",
-  padding: "12px 16px",
-  borderRadius: "10px",
+  padding: "14px 16px",
+  borderRadius: "12px",
   border: "2px solid #e2e8f0",
-  marginBottom: "16px",
+  marginBottom: "0",
   fontSize: "1rem",
   outline: "none",
-  transition: "all 0.3s ease",
+  transition: "all 0.2s ease",
+  boxSizing: "border-box",
 };
 
-// Add keyframe animations
-if (typeof document !== "undefined") {
-  const style = document.createElement("style");
-  style.textContent = `
-    @keyframes slideIn {
-      from {
-        transform: translateX(100%);
-        opacity: 0;
-      }
-      to {
-        transform: translateX(0);
-        opacity: 1;
-      }
-    }
-    @keyframes slideOut {
-      from {
-        transform: translateX(0);
-        opacity: 1;
-      }
-      to {
-        transform: translateX(100%);
-        opacity: 0;
-      }
-    }
-    @keyframes fadeIn {
-      from { opacity: 0; }
-      to { opacity: 1; }
-    }
-    @keyframes slideUp {
-      from {
-        transform: translateY(30px);
-        opacity: 0;
-      }
-      to {
-        transform: translateY(0);
-        opacity: 1;
-      }
-    }
-  `;
-  document.head.appendChild(style);
-}
+const labelStyle: React.CSSProperties = {
+  display: "block",
+  fontSize: "0.9rem",
+  fontWeight: "600",
+  color: "#374151",
+  marginBottom: "8px",
+};
+
+const errorStyle: React.CSSProperties = {
+  display: "block",
+  fontSize: "0.8rem",
+  color: "#ef4444",
+  marginTop: "6px",
+};

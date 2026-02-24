@@ -37,6 +37,7 @@ export function DashboardModal({
       // Fetch dashboard URL for this template
       const res = await fetch(
         `http://localhost:3000/api/template-dashboards?templateId=${templateId}`
+        
       )
 
       if (!res.ok) {

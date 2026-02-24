@@ -15,6 +15,9 @@ interface Ticket {
   attachments?: string
   status: 'Open' | 'In Progress' | 'Resolved' | 'Closed'
   createdBy: string
+  createdById?: number
+  organizationId?: number
+  vendorId?: number
   createdAt: string
   resolvedBy?: string
   resolvedAt?: string
@@ -30,6 +33,15 @@ interface TicketFormData {
   attachments?: File | null
 }
 
+interface AuthUser {
+  id: number
+  name: string
+  email: string
+  role: 'SUPER_ADMIN' | 'ADMIN' | 'SUB_ADMIN' | 'ORGANIZATION' | 'VENDOR' | 'END_USER'
+  organizationId?: number | null
+  vendorId?: number | null
+}
+
 const TICKET_CATEGORIES = [
   'Device not working',
   'Network/SIM issue',
@@ -41,7 +53,12 @@ const TICKET_CATEGORIES = [
   'Others'
 ]
 
+function isAdminRole(role: string) {
+  return ['SUPER_ADMIN', 'ADMIN', 'SUB_ADMIN'].includes(role)
+}
+
 export default function TicketManagementPage() {
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null)
   const [tickets, setTickets] = useState<Ticket[]>([])
   const [devices, setDevices] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
@@ -67,16 +84,88 @@ export default function TicketManagementPage() {
 
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' as 'success' | 'error' })
 
+  // 🔥 Fetch current user first
   useEffect(() => {
-    fetchTickets()
-    fetchDevices()
+    fetchCurrentUser()
   }, [])
 
-  const fetchTickets = async () => {
+  // 🔥 Fetch tickets and devices after user is loaded
+  useEffect(() => {
+    if (currentUser) {
+      fetchTickets()
+      fetchDevices()
+    }
+  }, [currentUser])
+
+  // 🔥 NEW: Fetch current user
+  async function fetchCurrentUser() {
     try {
-      const res = await fetch('http://localhost:3000/api/tickets')
+      const res = await fetch('http://localhost:3000/api/auth/me', {
+        credentials: 'include',
+      })
       const data = await res.json()
-      setTickets(data.tickets || [])
+
+      if (data?.success && data.user) {
+        setCurrentUser(data.user)
+        localStorage.setItem('user', JSON.stringify(data.user))
+      } else {
+        const cached = localStorage.getItem('user')
+        if (cached) setCurrentUser(JSON.parse(cached))
+      }
+    } catch {
+      const cached = localStorage.getItem('user')
+      if (cached) setCurrentUser(JSON.parse(cached))
+    }
+  }
+
+  // 🔥 FIXED: Fetch tickets with RBAC filtering
+  const fetchTickets = async () => {
+    if (!currentUser) return
+    
+    try {
+      const params = new URLSearchParams()
+      params.append('userId', currentUser.id.toString())
+      params.append('userRole', currentUser.role)
+      if (currentUser.organizationId) params.append('organizationId', currentUser.organizationId.toString())
+      if (currentUser.vendorId) params.append('vendorId', currentUser.vendorId.toString())
+
+      const res = await fetch(`http://localhost:3000/api/tickets?${params.toString()}`, { credentials: 'include' })
+      const data = await res.json()
+      
+      let allTickets = data.tickets || []
+      
+      // 🔥 RBAC: Filter tickets based on user role
+      // Admin roles see all tickets, others see only their own
+      if (!isAdminRole(currentUser.role)) {
+        allTickets = allTickets.filter((ticket: Ticket) => {
+          // Check if ticket was created by current user
+          const isCreator = ticket.createdById === currentUser.id || 
+                           ticket.createdBy === currentUser.name ||
+                           ticket.createdBy === currentUser.email
+          
+          // For Organization users - also show tickets from their org's devices
+          if (currentUser.role === 'ORGANIZATION' && currentUser.organizationId) {
+            return isCreator || ticket.organizationId === currentUser.organizationId
+          }
+          
+          // For Vendor users - also show tickets from their vendor's devices
+          if (currentUser.role === 'VENDOR' && currentUser.vendorId) {
+            return isCreator || ticket.vendorId === currentUser.vendorId
+          }
+          
+          // END_USER - only their own tickets
+          return isCreator
+        })
+      }
+
+      console.log('🎫 Tickets (RBAC Filtered):', {
+        role: currentUser.role,
+        userId: currentUser.id,
+        totalTickets: allTickets.length,
+        originalCount: (data.tickets || []).length
+      })
+
+      setTickets(allTickets)
     } catch (error) {
       console.error('Failed to fetch tickets:', error)
     } finally {
@@ -84,9 +173,18 @@ export default function TicketManagementPage() {
     }
   }
 
+  // 🔥 FIXED: Fetch devices with RBAC filtering
   const fetchDevices = async () => {
+    if (!currentUser) return
+    
     try {
-      const res = await fetch('http://localhost:3000/api/device-provisions')
+      const params = new URLSearchParams()
+      params.append('userId', currentUser.id.toString())
+      params.append('userRole', currentUser.role)
+      if (currentUser.organizationId) params.append('organizationId', currentUser.organizationId.toString())
+      if (currentUser.vendorId) params.append('vendorId', currentUser.vendorId.toString())
+
+      const res = await fetch(`http://localhost:3000/api/device-provisions?${params.toString()}`, { credentials: 'include' })
       const data = await res.json()
       setDevices(data.devices || [])
     } catch (error) {
@@ -108,9 +206,9 @@ export default function TicketManagementPage() {
     }
 
     try {
-      // Send as JSON instead of FormData
       const res = await fetch('http://localhost:3000/api/tickets', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json'
         },
@@ -121,7 +219,7 @@ export default function TicketManagementPage() {
           contactPerson: formData.contactPerson,
           contactNumber: formData.contactNumber,
           onSiteAvailability: formData.onSiteAvailability,
-          createdBy: 1, // You can get this from session/auth
+          createdBy: currentUser?.id || 1, // 🔥 Use current user ID
           attachments: formData.attachments?.name || null
         })
       })
@@ -160,13 +258,14 @@ export default function TicketManagementPage() {
     try {
       const res = await fetch('http://localhost:3000/api/tickets', {
         method: 'PUT',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           ticketId,
           status: newStatus,
-          resolvedBy: 1 // You can get this from session/auth
+          resolvedBy: currentUser?.id || 1 // 🔥 Use current user ID
         })
       })
 
@@ -247,10 +346,18 @@ export default function TicketManagementPage() {
     }
   }
 
+  // 🔥 Calculate stats for current user's tickets only
+  const ticketStats = {
+    total: tickets.length,
+    open: tickets.filter(t => t.status === 'Open').length,
+    inProgress: tickets.filter(t => t.status === 'In Progress').length,
+    resolved: tickets.filter(t => t.status === 'Resolved').length,
+    closed: tickets.filter(t => t.status === 'Closed').length
+  }
+
   return (
     <div style={{
       minHeight: '50vh',
-      
       padding: '30px'
     }}>
       {/* Toast */}
@@ -293,10 +400,13 @@ export default function TicketManagementPage() {
                 WebkitTextFillColor: 'transparent',
                 marginBottom: '5px'
               }}>
-                🎫 Ticket Management
+                {/* 🔥 Dynamic title based on user role */}
+                🎫 {isAdminRole(currentUser?.role || '') ? 'Ticket Management' : 'My Tickets'}
               </h1>
               <p style={{ fontSize: '14px', color: '#666' }}>
-                Manage and track support tickets
+                {isAdminRole(currentUser?.role || '') 
+                  ? 'Manage and track all support tickets' 
+                  : 'View and track your support requests'}
               </p>
             </div>
 
@@ -381,8 +491,32 @@ export default function TicketManagementPage() {
                 onMouseOut={(e) => e.currentTarget.style.transform = 'translateY(0)'}
               >
                 <Plus style={{ width: '18px', height: '18px' }} />
-                Add New
+                Raise Ticket
               </button>
+            </div>
+          </div>
+
+          {/* 🔥 NEW: Quick Stats Row */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '15px' }}>
+            <div style={{ padding: '15px', background: 'linear-gradient(135deg, #eff6ff, #dbeafe)', borderRadius: '10px', textAlign: 'center', border: '2px solid #3b82f6' }}>
+              <p style={{ fontSize: '24px', fontWeight: '800', color: '#1e40af' }}>{ticketStats.total}</p>
+              <p style={{ fontSize: '12px', color: '#3b82f6', fontWeight: '600' }}>Total</p>
+            </div>
+            <div style={{ padding: '15px', background: 'linear-gradient(135deg, #eff6ff, #dbeafe)', borderRadius: '10px', textAlign: 'center', border: '2px solid #3b82f6' }}>
+              <p style={{ fontSize: '24px', fontWeight: '800', color: '#1e40af' }}>{ticketStats.open}</p>
+              <p style={{ fontSize: '12px', color: '#3b82f6', fontWeight: '600' }}>Open</p>
+            </div>
+            <div style={{ padding: '15px', background: 'linear-gradient(135deg, #fef9c3, #fef08a)', borderRadius: '10px', textAlign: 'center', border: '2px solid #eab308' }}>
+              <p style={{ fontSize: '24px', fontWeight: '800', color: '#a16207' }}>{ticketStats.inProgress}</p>
+              <p style={{ fontSize: '12px', color: '#ca8a04', fontWeight: '600' }}>In Progress</p>
+            </div>
+            <div style={{ padding: '15px', background: 'linear-gradient(135deg, #dcfce7, #bbf7d0)', borderRadius: '10px', textAlign: 'center', border: '2px solid #22c55e' }}>
+              <p style={{ fontSize: '24px', fontWeight: '800', color: '#166534' }}>{ticketStats.resolved}</p>
+              <p style={{ fontSize: '12px', color: '#16a34a', fontWeight: '600' }}>Resolved</p>
+            </div>
+            <div style={{ padding: '15px', background: 'linear-gradient(135deg, #f3f4f6, #e5e7eb)', borderRadius: '10px', textAlign: 'center', border: '2px solid #6b7280' }}>
+              <p style={{ fontSize: '24px', fontWeight: '800', color: '#374151' }}>{ticketStats.closed}</p>
+              <p style={{ fontSize: '12px', color: '#6b7280', fontWeight: '600' }}>Closed</p>
             </div>
           </div>
         </div>
@@ -429,7 +563,7 @@ export default function TicketManagementPage() {
                     {paginatedTickets.length === 0 ? (
                       <tr>
                         <td colSpan={10} style={{ padding: '60px', textAlign: 'center', color: '#999', fontSize: '16px' }}>
-                          {searchTerm ? 'No matching tickets found' : 'No tickets found. Create your first ticket!'}
+                          {searchTerm ? 'No matching tickets found' : 'No tickets found. Raise your first ticket!'}
                         </td>
                       </tr>
                     ) : (
@@ -556,16 +690,16 @@ export default function TicketManagementPage() {
 
                     <button
                       onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
-                      disabled={currentPage === totalPages}
+                      disabled={currentPage === totalPages || totalPages === 0}
                       style={{
                         padding: '8px 16px',
-                        background: currentPage === totalPages ? '#f3f4f6' : 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                        color: currentPage === totalPages ? '#9ca3af' : 'white',
+                        background: currentPage === totalPages || totalPages === 0 ? '#f3f4f6' : 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+                        color: currentPage === totalPages || totalPages === 0 ? '#9ca3af' : 'white',
                         border: 'none',
                         borderRadius: '8px',
                         fontSize: '14px',
                         fontWeight: '600',
-                        cursor: currentPage === totalPages ? 'not-allowed' : 'pointer'
+                        cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer'
                       }}
                     >
                       ›
@@ -573,15 +707,15 @@ export default function TicketManagementPage() {
 
                     <button
                       onClick={() => setCurrentPage(totalPages)}
-                      disabled={currentPage === totalPages}
+                      disabled={currentPage === totalPages || totalPages === 0}
                       style={{
                         padding: '8px 12px',
-                        background: currentPage === totalPages ? '#f3f4f6' : 'white',
-                        color: currentPage === totalPages ? '#9ca3af' : '#374151',
+                        background: currentPage === totalPages || totalPages === 0 ? '#f3f4f6' : 'white',
+                        color: currentPage === totalPages || totalPages === 0 ? '#9ca3af' : '#374151',
                         border: '2px solid #e5e7eb',
                         borderRadius: '6px',
                         fontSize: '14px',
-                        cursor: currentPage === totalPages ? 'not-allowed' : 'pointer'
+                        cursor: currentPage === totalPages || totalPages === 0 ? 'not-allowed' : 'pointer'
                       }}
                     >
                       ››
@@ -631,7 +765,7 @@ export default function TicketManagementPage() {
               zIndex: 10
             }}>
               <h2 style={{ fontSize: '22px', fontWeight: '700', color: '#333' }}>
-                Ticket Management Form
+                Raise New Ticket
               </h2>
               <button
                 onClick={() => {
@@ -959,7 +1093,7 @@ export default function TicketManagementPage() {
                   onMouseOver={(e) => e.currentTarget.style.transform = 'translateY(-2px)'}
                   onMouseOut={(e) => e.currentTarget.style.transform = 'translateY(0)'}
                 >
-                  Save
+                  Submit Ticket
                 </button>
               </div>
             </form>
@@ -1151,8 +1285,9 @@ export default function TicketManagementPage() {
                   </div>
                 </div>
 
-                {/* Status Update Section */}
-                {selectedTicket.status !== 'Resolved' && selectedTicket.status !== 'Closed' && (
+                {/* Status Update Section - Only for Admins or ticket creator */}
+                {selectedTicket.status !== 'Resolved' && selectedTicket.status !== 'Closed' && 
+                 (isAdminRole(currentUser?.role || '') || selectedTicket.createdById === currentUser?.id) && (
                   <div style={{
                     padding: '20px',
                     background: 'linear-gradient(135deg, #fef3c7 0%, #fde68a 100%)',

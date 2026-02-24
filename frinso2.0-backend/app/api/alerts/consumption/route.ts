@@ -1,62 +1,60 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PrismaClient, UserRole } from "@prisma/client";
-import { requirePermission } from "@/lib/rbac/guard";
-import { alertOwnershipWhere } from "@/lib/rbac/alertOwnership";
+import { prisma } from "@/lib/prisma";
+import { UserRole } from "@prisma/client";
+import { getCurrentUser } from "@/lib/auth";
 
-const prisma = new PrismaClient();
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "http://localhost:3000",
+  "Access-Control-Allow-Credentials": "true",
+  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
 
-/* ===========================
-   Helper: Get Auth User
-=========================== */
-function getAuthUser(req: NextRequest) {
-  const user = (req as any).user;
+// Organization-level roles
+const orgRoles: UserRole[] = [
+  UserRole.SUB_ADMIN,
+  UserRole.ORGANIZATION,
+  UserRole.ROLE_SUB_ADMIN_ORG,
+  UserRole.ROLE_CUSTOM_ORGANIZATION,
+  UserRole.TEST_SUB_ADMIN_CUSTOM,
+];
 
-  if (!user) {
-    throw new Error("UNAUTHORIZED");
-  }
-
-  return {
-    id: user.id,
-    role: user.role as UserRole,
-    organizationId: user.organizationId ?? null,
-    vendorId: user.vendorId ?? null,
-  };
+export async function OPTIONS() {
+  return new NextResponse(null, { headers: corsHeaders });
 }
 
-/* ===========================
-   Helper: Device Ownership Where
-=========================== */
-function deviceOwnershipWhere(user: ReturnType<typeof getAuthUser>) {
-  if (["SUPER_ADMIN", "ADMIN", "SUB_ADMIN"].includes(user.role)) {
-    return {};
-  }
-
-  if (user.role === "ORGANIZATION") {
-    return { organizationId: user.organizationId };
-  }
-
-  if (user.role === "VENDOR") {
-    return { vendorId: user.vendorId };
-  }
-
-  if (user.role === "END_USER") {
-    return {userId: user.id };
-  }
-
-  return { userId: user.id };
-}
-
-/* ===========================
-   GET – Fetch Consumption Alerts
-=========================== */
-export async function GET(req: NextRequest) {
+/* ================= GET ================= */
+export async function GET() {
   try {
-    const user = getAuthUser(req);
+    const user = await getCurrentUser();
 
-    requirePermission(user.role, ["alerts.view"]);
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
+      );
+    }
+
+    console.log("📋 [GET Consumption Alerts] User:", user.email, "Role:", user.role);
+
+    const where: any = {};
+
+    // RBAC: Filter alerts based on user role
+    if (user.role === UserRole.SUPER_ADMIN) {
+      console.log("✅ Super Admin - fetching all alerts");
+    } else if (orgRoles.includes(user.role)) {
+      where.organizationId = user.organizationId;
+      console.log("✅ Organization role - filtering by organizationId:", user.organizationId);
+    } else if (user.role === UserRole.VENDOR) {
+      where.vendorId = user.vendorId;
+      console.log("✅ Vendor role - filtering by vendorId:", user.vendorId);
+    } else if (user.role === UserRole.END_USER) {
+      where.deviceProvision = { userId: user.id };
+      console.log("✅ End User role - filtering by userId:", user.id);
+    }
 
     const alerts = await prisma.consumptionAlert.findMany({
-      where: alertOwnershipWhere(user),
+      where,
       include: {
         deviceProvision: {
           select: {
@@ -69,30 +67,60 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: "desc" },
     });
 
-    return NextResponse.json(
-      { success: true, alerts },
-      { status: 200 }
-    );
-  } catch (error: any) {
-    const status =
-      error.message === "FORBIDDEN" ? 403 :
-      error.message === "UNAUTHORIZED" ? 401 : 500;
+    // Format alerts with device details included
+    const formattedAlerts = alerts.map((alert) => ({
+      id: alert.id,
+      alertName: alert.alertName,
+      deviceProvisionId: alert.deviceProvisionId,
+      deviceName: alert.deviceProvision?.deviceName || "Unknown",
+      deviceAlias: alert.deviceProvision?.deviceAlias || "N/A",
+      imeiNumber: alert.deviceProvision?.imeiNumber || "N/A",
+      sensorName: alert.sensorName,
+      sensorType: alert.sensorType,
+      operator: alert.operator,
+      periodicity: alert.periodicity,
+      triggerValue: alert.triggerValue,
+      repeatNotification: alert.repeatNotification,
+      email: alert.email,
+      phoneNumber: alert.phoneNumber,
+      alertStatus: alert.alertStatus,
+      emailStatus: alert.emailStatus,
+      createdAt: alert.createdAt,
+      updatedAt: alert.updatedAt,
+    }));
+
+    console.log(`✅ Found ${formattedAlerts.length} consumption alerts`);
 
     return NextResponse.json(
-      { success: false, message: error.message },
-      { status }
+      { success: true, alerts: formattedAlerts },
+      { headers: corsHeaders }
+    );
+  } catch (error) {
+    console.error("❌ GET consumption alerts error:", error);
+    return NextResponse.json(
+      {
+        success: false,
+        message: "Failed to fetch alerts",
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      { status: 500, headers: corsHeaders }
     );
   }
 }
 
-/* ===========================
-   POST – Create Consumption Alert
-=========================== */
+/* ================= POST ================= */
 export async function POST(req: NextRequest) {
   try {
-    const user = getAuthUser(req);
+    const user = await getCurrentUser();
 
-    requirePermission(user.role, ["alerts.create"]);
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
+      );
+    }
+
+    console.log("➕ [POST Consumption Alert] User:", user.email, "Role:", user.role);
 
     const body = await req.json();
     const {
@@ -108,6 +136,9 @@ export async function POST(req: NextRequest) {
       phoneNumber,
     } = body;
 
+    console.log("📦 Request body:", body);
+
+    // Validation
     if (
       !alertName ||
       !deviceProvisionId ||
@@ -115,72 +146,159 @@ export async function POST(req: NextRequest) {
       !sensorType ||
       !operator ||
       !periodicity ||
-      !triggerValue ||
+      triggerValue === undefined ||
       !email
     ) {
+      console.log("❌ Missing required fields");
       return NextResponse.json(
         { success: false, message: "Missing required fields" },
-        { status: 400 }
+        { status: 400, headers: corsHeaders }
       );
     }
 
-    /* ---------- DEVICE OWNERSHIP ENFORCEMENT (CRITICAL) ---------- */
-    const allowedDevice = await prisma.deviceProvision.findFirst({
-      where: {
-        id: Number(deviceProvisionId),
-        ...deviceOwnershipWhere(user),
-      },
+    // Validate email format
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid email format" },
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
+    // Validate operator
+    const validOperators = [">", ">=", "<", "<=", "==", "!="];
+    if (!validOperators.includes(operator)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid operator" },
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
+    // Validate periodicity
+    const validPeriodicities = ["MONTHLY", "DAILY"];
+    if (!validPeriodicities.includes(periodicity)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid periodicity" },
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
+    // Check if device exists
+    const device = await prisma.deviceProvision.findUnique({
+      where: { id: Number(deviceProvisionId) },
     });
 
-    if (!allowedDevice) {
+    if (!device) {
+      console.log("❌ Device not found:", deviceProvisionId);
       return NextResponse.json(
-        { success: false, message: "You are not allowed to use this device" },
-        { status: 403 }
+        { success: false, message: "Device not found" },
+        { status: 404, headers: corsHeaders }
       );
     }
 
-    /* ---------- CREATE ALERT ---------- */
-    const newAlert = await prisma.consumptionAlert.create({
+    console.log("✅ Device found:", device.deviceAlias, "IMEI:", device.imeiNumber);
+
+    // RBAC: Check if user has permission to create alert for this device
+    let allowed = false;
+
+    if (user.role === UserRole.SUPER_ADMIN) {
+      allowed = true;
+      console.log("✅ Super Admin - allowed");
+    } else if (user.role === UserRole.VENDOR) {
+      allowed = device.vendorId === user.vendorId;
+      console.log(
+        `${allowed ? "✅" : "❌"} Vendor - device.vendorId: ${device.vendorId}, user.vendorId: ${user.vendorId}`
+      );
+    } else if (user.role === UserRole.END_USER) {
+      allowed = device.userId === user.id;
+      console.log(
+        `${allowed ? "✅" : "❌"} End User - device.userId: ${device.userId}, user.id: ${user.id}`
+      );
+    } else if (orgRoles.includes(user.role)) {
+      allowed = device.organizationId === user.organizationId;
+      console.log(
+        `${allowed ? "✅" : "❌"} Organization - device.orgId: ${device.organizationId}, user.orgId: ${user.organizationId}`
+      );
+    }
+
+    if (!allowed) {
+      console.log("❌ Permission denied for user:", user.email);
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Permission denied: You can only create alerts for your own devices",
+        },
+        { status: 403, headers: corsHeaders }
+      );
+    }
+
+    // Create alert with device details included in response
+    const alert = await prisma.consumptionAlert.create({
       data: {
-        alertName,
+        alertName: alertName.trim(),
         deviceProvisionId: Number(deviceProvisionId),
-        sensorName,
-        sensorType,
+        sensorName: sensorName.trim(),
+        sensorType: sensorType.trim(),
         operator,
         periodicity,
         triggerValue: Number(triggerValue),
         repeatNotification: !!repeatNotification,
-        email,
-        phoneNumber: phoneNumber || null,
-
+        email: email.trim(),
+        phoneNumber: phoneNumber?.trim() || null,
         alertStatus: true,
         emailStatus: true,
-
-        // 🔐 CONSISTENT OWNERSHIP
         createdById: user.id,
-        organizationId:
-          user.role === "ORGANIZATION" ? user.organizationId : null,
-        vendorId:
-          user.role === "VENDOR" ? user.vendorId : null,
+        organizationId: device.organizationId,
+        vendorId: device.vendorId,
+      },
+      include: {
+        deviceProvision: {
+          select: {
+            deviceName: true,
+            deviceAlias: true,
+            imeiNumber: true,
+          },
+        },
       },
     });
 
-    return NextResponse.json(
-      {
-        success: true,
-        message: "Consumption alert created successfully",
-        alert: newAlert,
-      },
-      { status: 201 }
-    );
-  } catch (error: any) {
-    const status =
-      error.message === "FORBIDDEN" ? 403 :
-      error.message === "UNAUTHORIZED" ? 401 : 500;
+    console.log("✅ Consumption alert created successfully:", alert.id);
+
+    // Format response with device details
+    const formattedAlert = {
+      id: alert.id,
+      alertName: alert.alertName,
+      deviceProvisionId: alert.deviceProvisionId,
+      deviceName: alert.deviceProvision.deviceName,
+      deviceAlias: alert.deviceProvision.deviceAlias,
+      imeiNumber: alert.deviceProvision.imeiNumber,
+      sensorName: alert.sensorName,
+      sensorType: alert.sensorType,
+      operator: alert.operator,
+      periodicity: alert.periodicity,
+      triggerValue: alert.triggerValue,
+      repeatNotification: alert.repeatNotification,
+      email: alert.email,
+      phoneNumber: alert.phoneNumber,
+      alertStatus: alert.alertStatus,
+      emailStatus: alert.emailStatus,
+      createdAt: alert.createdAt,
+      updatedAt: alert.updatedAt,
+    };
 
     return NextResponse.json(
-      { success: false, message: error.message },
-      { status }
+      { success: true, alert: formattedAlert, message: "Alert created successfully" },
+      { status: 201, headers: corsHeaders }
+    );
+  } catch (error) {
+    console.error("❌ POST consumption alert error:", error);
+    return NextResponse.json(
+      {
+        success: false,
+        message: "Failed to create alert",
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      { status: 500, headers: corsHeaders }
     );
   }
 }

@@ -1,288 +1,313 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+import { prisma } from "@/lib/prisma";
+import { UserRole } from "@prisma/client";
+import { getCurrentUser } from "@/lib/auth";
 
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,OPTIONS,PATCH,DELETE',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-}
+  "Access-Control-Allow-Origin": "http://localhost:3000",
+  "Access-Control-Allow-Credentials": "true",
+  "Access-Control-Allow-Methods": "GET,PATCH,DELETE,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
 
 export async function OPTIONS() {
-  return new NextResponse(null, { headers: corsHeaders })
+  return new NextResponse(null, { headers: corsHeaders });
 }
-// GET - Fetch single real-time alert by ID
+
+/* ================= RBAC ================= */
+async function canAccessAlert(user: any, alertId: number) {
+  const alert = await prisma.realTimeAlert.findUnique({
+    where: { id: alertId },
+    include: {
+      deviceProvision: {
+        select: {
+          organizationId: true,
+          vendorId: true,
+          userId: true,
+          deviceName: true,
+          deviceAlias: true,
+        },
+      },
+    },
+  });
+
+  if (!alert) return { allowed: false, alert: null };
+
+  let allowed = false;
+
+  if (user.role === UserRole.SUPER_ADMIN) {
+    allowed = true;
+  } else if (
+    [
+      UserRole.SUB_ADMIN,
+      UserRole.ORGANIZATION,
+      UserRole.ROLE_SUB_ADMIN_ORG,
+      UserRole.ROLE_CUSTOM_ORGANIZATION,
+      UserRole.TEST_SUB_ADMIN_CUSTOM,
+    ].includes(user.role)
+  ) {
+    allowed = alert.deviceProvision.organizationId === user.organizationId;
+  } else if (user.role === UserRole.VENDOR) {
+    allowed = alert.deviceProvision.vendorId === user.vendorId;
+  } else if (user.role === UserRole.END_USER) {
+    allowed = alert.deviceProvision.userId === user.id;
+  }
+
+  return { allowed, alert };
+}
+
+/* ================= GET ================= */
 export async function GET(
   req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ id: string }> } // ✅ Promise!
 ) {
   try {
-    const { id } = await params;
-    const alertId = parseInt(id);
-
-    if (isNaN(alertId)) {
+    const user = await getCurrentUser();
+    
+    if (!user) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid alert ID",
-        },
-        { status: 400 }
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
       );
     }
 
-    const alert = await prisma.realTimeAlert.findUnique({
-      where: { id: alertId },
-      include: {
-        deviceProvision: {
-          select: {
-            id: true,
-            deviceName: true,
-            deviceAlias: true,
-            imeiNumber: true,
-          },
-        },
-      },
-    });
+    // ✅ AWAIT params in Next.js 15
+    const { id } = await params;
+    const alertId = Number(id);
+
+    console.log('📊 [GET Alert] ID:', alertId, 'User:', user.email, 'Role:', user.role);
+
+    if (!alertId || isNaN(alertId)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid alert id" },
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
+    const { allowed, alert } = await canAccessAlert(user, alertId);
 
     if (!alert) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Alert not found",
-        },
-        { status: 404 }
+        { success: false, message: "Alert not found" },
+        { status: 404, headers: corsHeaders }
       );
     }
 
+    if (!allowed) {
+      console.log('❌ Permission denied for user:', user.email, 'on alert:', alertId);
+      return NextResponse.json(
+        { success: false, message: "Permission denied" },
+        { status: 403, headers: corsHeaders }
+      );
+    }
+
+    console.log('✅ Alert fetched successfully:', alertId);
     return NextResponse.json(
-      {
-        success: true,
-        alert: {
-          id: alert.id,
-          alertName: alert.alertName,
-          deviceProvisionId: alert.deviceProvisionId,
-          deviceName: alert.deviceProvision.deviceName,
-          deviceAlias: alert.deviceProvision.deviceAlias,
-          sensorName: alert.sensorName,
-          sensorType: alert.sensorType,
-          operator: alert.operator,
-          triggerValue: alert.triggerValue,
-          repeatNotification: alert.repeatNotification,
-          email: alert.email,
-          alertStatus: alert.alertStatus,
-          emailStatus: alert.emailStatus,
-        },
-      },
-      { status: 200 }
+      { success: true, alert },
+      { headers: corsHeaders }
     );
   } catch (error) {
-    console.error("Error fetching alert:", error);
+    console.error('❌ GET alert error:', error);
     return NextResponse.json(
-      {
-        success: false,
-        message: "Failed to fetch alert",
-        error: error instanceof Error ? error.message : "Unknown error",
-      },
-      { status: 500 }
+      { success: false, message: "Internal server error" },
+      { status: 500, headers: corsHeaders }
     );
   }
 }
 
-// PATCH - Update real-time alert
+/* ================= PATCH ================= */
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ id: string }> } // ✅ Promise!
 ) {
   try {
+    const user = await getCurrentUser();
+    
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
+      );
+    }
+
+    // ✅ AWAIT params in Next.js 15
     const { id } = await params;
-    const alertId = parseInt(id);
+    const alertId = Number(id);
 
-    if (isNaN(alertId)) {
+    console.log('📝 [PATCH Alert] ID:', alertId, 'User:', user.email);
+
+    if (!alertId || isNaN(alertId)) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid alert ID",
-        },
-        { status: 400 }
+        { success: false, message: "Invalid alert id" },
+        { status: 400, headers: corsHeaders }
       );
     }
 
-    const body = await req.json();
-
-    // Check if alert exists
-    const existingAlert = await prisma.realTimeAlert.findUnique({
-      where: { id: alertId },
-    });
-
-    if (!existingAlert) {
+    const { allowed, alert } = await canAccessAlert(user, alertId);
+    
+    if (!alert) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Alert not found",
-        },
-        { status: 404 }
+        { success: false, message: "Alert not found" },
+        { status: 404, headers: corsHeaders }
       );
     }
 
-    // Validate operator if provided
-    if (body.operator) {
-      const validOperators = [">", ">=", "<", "<=", "==", "!="];
-      if (!validOperators.includes(body.operator)) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Invalid operator",
-          },
-          { status: 400 }
-        );
-      }
+    if (!allowed) {
+      console.log('❌ Permission denied for user:', user.email);
+      return NextResponse.json(
+        { success: false, message: "Permission denied" },
+        { status: 403, headers: corsHeaders }
+      );
     }
 
-    // Validate email if provided
-    if (body.email) {
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(body.email)) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Invalid email format",
-          },
-          { status: 400 }
-        );
-      }
+    let body: any = {};
+    try {
+      body = await req.json();
+    } catch (e) {
+      console.warn('⚠️ No body provided, toggling alertStatus');
     }
 
-    // Prepare update data
+    console.log('📦 Update data received:', body);
+
     const updateData: any = {};
-    if (body.alertName !== undefined) updateData.alertName = body.alertName;
-    if (body.sensorName !== undefined) updateData.sensorName = body.sensorName;
-    if (body.sensorType !== undefined) updateData.sensorType = body.sensorType;
-    if (body.operator !== undefined) updateData.operator = body.operator;
-    if (body.triggerValue !== undefined) updateData.triggerValue = parseFloat(body.triggerValue);
-    if (body.repeatNotification !== undefined) updateData.repeatNotification = body.repeatNotification;
-    if (body.email !== undefined) updateData.email = body.email;
-    if (body.alertStatus !== undefined) updateData.alertStatus = body.alertStatus;
-    if (body.emailStatus !== undefined) updateData.emailStatus = body.emailStatus;
 
-    // Validate deviceProvisionId if provided
-    if (body.deviceProvisionId !== undefined) {
-      const deviceExists = await prisma.deviceProvision.findUnique({
-        where: { id: parseInt(body.deviceProvisionId) },
-      });
-      if (!deviceExists) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: "Device not found in Device Provision",
-          },
-          { status: 404 }
-        );
-      }
-      updateData.deviceProvisionId = parseInt(body.deviceProvisionId);
+    // Allow updating these fields
+    if (typeof body.alertStatus === "boolean") {
+      updateData.alertStatus = body.alertStatus;
     }
 
-    const updatedAlert = await prisma.realTimeAlert.update({
+    if (typeof body.emailStatus === "boolean") {
+      updateData.emailStatus = body.emailStatus;
+    }
+
+    if (typeof body.alertName === "string") {
+      updateData.alertName = body.alertName.trim();
+    }
+
+    if (typeof body.sensorName === "string") {
+      updateData.sensorName = body.sensorName.trim();
+    }
+
+    if (typeof body.sensorType === "string") {
+      updateData.sensorType = body.sensorType.trim();
+    }
+
+    if (typeof body.operator === "string") {
+      const validOperators = [">", ">=", "<", "<=", "==", "!="];
+      if (validOperators.includes(body.operator)) {
+        updateData.operator = body.operator;
+      }
+    }
+
+    if (typeof body.triggerValue === "number" || typeof body.triggerValue === "string") {
+      updateData.triggerValue = Number(body.triggerValue);
+    }
+
+    if (typeof body.repeatNotification === "boolean") {
+      updateData.repeatNotification = body.repeatNotification;
+    }
+
+    if (typeof body.email === "string") {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (emailRegex.test(body.email)) {
+        updateData.email = body.email.trim();
+      }
+    }
+
+    // If no fields provided, toggle alertStatus as fallback
+    if (Object.keys(updateData).length === 0) {
+      updateData.alertStatus = !alert.alertStatus;
+      console.log('⚠️ No update fields, toggling alertStatus to:', updateData.alertStatus);
+    }
+
+    console.log('💾 Updating alert with:', updateData);
+
+    const updated = await prisma.realTimeAlert.update({
       where: { id: alertId },
       data: updateData,
-      include: {
-        deviceProvision: {
-          select: {
-            deviceName: true,
-            deviceAlias: true,
-          },
-        },
-      },
     });
 
+    console.log('✅ Alert updated successfully:', alertId);
+
     return NextResponse.json(
-      {
-        success: true,
-        message: "Alert updated successfully",
-        alert: {
-          id: updatedAlert.id,
-          alertName: updatedAlert.alertName,
-          deviceName: updatedAlert.deviceProvision.deviceName,
-          deviceAlias: updatedAlert.deviceProvision.deviceAlias,
-          sensorName: updatedAlert.sensorName,
-          sensorType: updatedAlert.sensorType,
-          operator: updatedAlert.operator,
-          triggerValue: updatedAlert.triggerValue,
-          repeatNotification: updatedAlert.repeatNotification,
-          email: updatedAlert.email,
-          alertStatus: updatedAlert.alertStatus,
-          emailStatus: updatedAlert.emailStatus,
-        },
-      },
-      { status: 200 }
+      { success: true, alert: updated, message: "Alert updated successfully" },
+      { headers: corsHeaders }
     );
   } catch (error) {
-    console.error("Error updating alert:", error);
+    console.error('❌ PATCH alert error:', error);
     return NextResponse.json(
-      {
-        success: false,
+      { 
+        success: false, 
         message: "Failed to update alert",
-        error: error instanceof Error ? error.message : "Unknown error",
+        error: error instanceof Error ? error.message : "Unknown error"
       },
-      { status: 500 }
+      { status: 500, headers: corsHeaders }
     );
   }
 }
 
-// DELETE - Delete real-time alert
+/* ================= DELETE ================= */
 export async function DELETE(
   req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ id: string }> } // ✅ Promise!
 ) {
   try {
+    const user = await getCurrentUser();
+    
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
+      );
+    }
+
+    // ✅ AWAIT params in Next.js 15
     const { id } = await params;
-    const alertId = parseInt(id);
+    const alertId = Number(id);
 
-    if (isNaN(alertId)) {
+    console.log('🗑️ [DELETE Alert] ID:', alertId, 'User:', user.email);
+
+    if (!alertId || isNaN(alertId)) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid alert ID",
-        },
-        { status: 400 }
+        { success: false, message: "Invalid alert id" },
+        { status: 400, headers: corsHeaders }
       );
     }
 
-    // Check if alert exists
-    const alertExists = await prisma.realTimeAlert.findUnique({
-      where: { id: alertId },
-    });
-
-    if (!alertExists) {
+    const { allowed, alert } = await canAccessAlert(user, alertId);
+    
+    if (!alert) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Alert not found",
-        },
-        { status: 404 }
+        { success: false, message: "Alert not found" },
+        { status: 404, headers: corsHeaders }
       );
     }
 
-    await prisma.realTimeAlert.delete({
-      where: { id: alertId },
-    });
+    if (!allowed) {
+      console.log('❌ Permission denied for user:', user.email);
+      return NextResponse.json(
+        { success: false, message: "Permission denied" },
+        { status: 403, headers: corsHeaders }
+      );
+    }
+
+    await prisma.realTimeAlert.delete({ where: { id: alertId } });
+
+    console.log('✅ Alert deleted successfully:', alertId);
 
     return NextResponse.json(
-      {
-        success: true,
-        message: "Alert deleted successfully",
-      },
-      { status: 200 }
+      { success: true, message: "Alert deleted successfully" },
+      { headers: corsHeaders }
     );
   } catch (error) {
-    console.error("Error deleting alert:", error);
+    console.error('❌ DELETE alert error:', error);
     return NextResponse.json(
-      {
-        success: false,
+      { 
+        success: false, 
         message: "Failed to delete alert",
-        error: error instanceof Error ? error.message : "Unknown error",
+        error: error instanceof Error ? error.message : "Unknown error"
       },
-      { status: 500 }
+      { status: 500, headers: corsHeaders }
     );
   }
 }

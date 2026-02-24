@@ -45,7 +45,9 @@ export default function DeviceDataUpload() {
 
     async function fetchDeviceInfo() {
       try {
-        const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`)
+        const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}`,{
+          credentials: 'include',
+        })
         if (!res.ok) throw new Error('Failed to fetch device info')
 
         const json = await res.json()
@@ -83,7 +85,9 @@ export default function DeviceDataUpload() {
   const fetchUploadedData = async () => {
     try {
       const res = await fetch(
-        `http://localhost:3000/api/device-provisions/${deviceId}/data/uploaded`
+        `http://localhost:3000/api/device-provisions/${deviceId}/data/uploaded`,{
+          credentials: 'include',
+        }
       )
       if (res.ok) {
         const json = await res.json()
@@ -178,7 +182,9 @@ export default function DeviceDataUpload() {
       
       try {
         const dataRes = await fetch(
-          `http://localhost:3000/api/device-provisions/${deviceId}/data/template`
+          `http://localhost:3000/api/device-provisions/${deviceId}/data/template`,{
+            credentials: 'include',
+          }
         )
         
         if (dataRes.ok) {
@@ -349,6 +355,7 @@ export default function DeviceDataUpload() {
         `http://localhost:3000/api/device-provisions/${deviceId}/data/upload`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             imeiNumber: deviceInfo.imeiNumber,

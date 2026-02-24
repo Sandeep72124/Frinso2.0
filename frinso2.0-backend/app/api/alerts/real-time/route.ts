@@ -1,40 +1,80 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PrismaClient } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { UserRole } from "@prisma/client";
+import { getCurrentUser } from "@/lib/auth";
 
-const prisma = new PrismaClient();
 const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET,OPTIONS,PATCH,DELETE',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-}
+  "Access-Control-Allow-Origin": "http://localhost:3000",
+  "Access-Control-Allow-Credentials": "true",
+  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+};
+
+// Organization-level roles
+const orgRoles: UserRole[] = [
+  UserRole.SUB_ADMIN,
+  UserRole.ORGANIZATION,
+  UserRole.ROLE_SUB_ADMIN_ORG,
+  UserRole.ROLE_CUSTOM_ORGANIZATION,
+  UserRole.TEST_SUB_ADMIN_CUSTOM,
+];
 
 export async function OPTIONS() {
-  return new NextResponse(null, { headers: corsHeaders })
+  return new NextResponse(null, { headers: corsHeaders });
 }
-// GET - Fetch all real-time alerts
-export async function GET(req: NextRequest) {
+
+/* ================= GET ================= */
+export async function GET() {
   try {
+    const user = await getCurrentUser();
+
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
+      );
+    }
+
+    console.log("📋 [GET Real Time Alerts] User:", user.email, "Role:", user.role);
+
+    const where: any = {};
+
+    // RBAC: Filter alerts based on user role
+    if (user.role === UserRole.SUPER_ADMIN) {
+      console.log("✅ Super Admin - fetching all alerts");
+    } else if (orgRoles.includes(user.role)) {
+      where.organizationId = user.organizationId;
+      console.log("✅ Organization role - filtering by organizationId:", user.organizationId);
+    } else if (user.role === UserRole.VENDOR) {
+      where.vendorId = user.vendorId;
+      console.log("✅ Vendor role - filtering by vendorId:", user.vendorId);
+    } else if (user.role === UserRole.END_USER) {
+      where.deviceProvision = { userId: user.id };
+      console.log("✅ End User role - filtering by userId:", user.id);
+    }
+
     const alerts = await prisma.realTimeAlert.findMany({
+      where,
       include: {
         deviceProvision: {
           select: {
-            id: true,
             deviceName: true,
             deviceAlias: true,
             imeiNumber: true,
           },
         },
       },
-      orderBy: {
-        createdAt: "desc",
-      },
+      orderBy: { createdAt: "desc" },
     });
 
+    // Format alerts with device details included
     const formattedAlerts = alerts.map((alert) => ({
       id: alert.id,
       alertName: alert.alertName,
-      deviceName: alert.deviceProvision.deviceName,
-      deviceAlias: alert.deviceProvision.deviceAlias,
+      deviceProvisionId: alert.deviceProvisionId,
+      deviceName: alert.deviceProvision?.deviceName || "Unknown",
+      deviceAlias: alert.deviceProvision?.deviceAlias || "N/A",
+      imeiNumber: alert.deviceProvision?.imeiNumber || "N/A",
       sensorName: alert.sensorName,
       sensorType: alert.sensorType,
       operator: alert.operator,
@@ -47,29 +87,39 @@ export async function GET(req: NextRequest) {
       updatedAt: alert.updatedAt,
     }));
 
+    console.log(`✅ Found ${formattedAlerts.length} real-time alerts`);
+
     return NextResponse.json(
-      {
-        success: true,
-        alerts: formattedAlerts,
-      },
-      { status: 200 }
+      { success: true, alerts: formattedAlerts },
+      { headers: corsHeaders }
     );
   } catch (error) {
-    console.error("Error fetching real-time alerts:", error);
+    console.error("❌ GET real-time alerts error:", error);
     return NextResponse.json(
       {
         success: false,
         message: "Failed to fetch alerts",
         error: error instanceof Error ? error.message : "Unknown error",
       },
-      { status: 500 }
+      { status: 500, headers: corsHeaders }
     );
   }
 }
 
-// POST - Create new real-time alert
+/* ================= POST ================= */
 export async function POST(req: NextRequest) {
   try {
+    const user = await getCurrentUser();
+
+    if (!user) {
+      return NextResponse.json(
+        { success: false, message: "Unauthorized" },
+        { status: 401, headers: corsHeaders }
+      );
+    }
+
+    console.log("➕ [POST Real Time Alert] User:", user.email, "Role:", user.role);
+
     const body = await req.json();
     const {
       alertName,
@@ -82,26 +132,22 @@ export async function POST(req: NextRequest) {
       email,
     } = body;
 
-    // Validation
-    if (!alertName || !deviceProvisionId || !sensorName || !sensorType || !operator || !triggerValue || !email) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Missing required fields",
-        },
-        { status: 400 }
-      );
-    }
+    console.log("📦 Request body:", body);
 
-    // Validate operator
-    const validOperators = [">", ">=", "<", "<=", "==", "!="];
-    if (!validOperators.includes(operator)) {
+    // Validation
+    if (
+      !alertName ||
+      !deviceProvisionId ||
+      !sensorName ||
+      !sensorType ||
+      !operator ||
+      triggerValue === undefined ||
+      !email
+    ) {
+      console.log("❌ Missing required fields");
       return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid operator",
-        },
-        { status: 400 }
+        { success: false, message: "Missing required fields" },
+        { status: 400, headers: corsHeaders }
       );
     }
 
@@ -109,83 +155,135 @@ export async function POST(req: NextRequest) {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email)) {
       return NextResponse.json(
-        {
-          success: false,
-          message: "Invalid email format",
-        },
-        { status: 400 }
+        { success: false, message: "Invalid email format" },
+        { status: 400, headers: corsHeaders }
       );
     }
 
-    // Check if device provision exists
-    const deviceExists = await prisma.deviceProvision.findUnique({
-      where: { id: parseInt(deviceProvisionId) },
+    // Validate operator
+    const validOperators = [">", ">=", "<", "<=", "==", "!="];
+    if (!validOperators.includes(operator)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid operator" },
+        { status: 400, headers: corsHeaders }
+      );
+    }
+
+    // Check if device exists
+    const device = await prisma.deviceProvision.findUnique({
+      where: { id: Number(deviceProvisionId) },
     });
 
-    if (!deviceExists) {
+    if (!device) {
+      console.log("❌ Device not found:", deviceProvisionId);
+      return NextResponse.json(
+        { success: false, message: "Device not found" },
+        { status: 404, headers: corsHeaders }
+      );
+    }
+
+    console.log("✅ Device found:", device.deviceAlias, "IMEI:", device.imeiNumber);
+
+    // RBAC: Check if user has permission to create alert for this device
+    let allowed = false;
+
+    if (user.role === UserRole.SUPER_ADMIN) {
+      allowed = true;
+      console.log("✅ Super Admin - allowed");
+    } else if (user.role === UserRole.VENDOR) {
+      allowed = !!device.vendorId && device.vendorId === user.vendorId;
+      console.log(
+        `${allowed ? "✅" : "❌"} Vendor - device.vendorId: ${device.vendorId}, user.vendorId: ${user.vendorId}`
+      );
+    } else if (user.role === UserRole.END_USER) {
+      allowed = !!device.userId && device.userId === user.id;
+      console.log(
+        `${allowed ? "✅" : "❌"} End User - device.userId: ${device.userId}, user.id: ${user.id}`
+      );
+    } else if (orgRoles.includes(user.role)) {
+      allowed =
+        (!!device.organizationId && device.organizationId === user.organizationId) ||
+        (!!device.vendorId && device.vendorId === user.vendorId);
+      console.log(
+        `${allowed ? "✅" : "❌"} Organization - device.orgId: ${device.organizationId}, user.orgId: ${user.organizationId}`
+      );
+    }
+
+    if (!allowed) {
+      console.log("❌ Permission denied for user:", user.email);
       return NextResponse.json(
         {
           success: false,
-          message: "Device not found in Device Provision",
+          message: "Permission denied: You can only create alerts for your own devices",
         },
-        { status: 404 }
+        { status: 403, headers: corsHeaders }
       );
     }
 
-    // Create alert
-    const newAlert = await prisma.realTimeAlert.create({
+    // Create alert with device details included in response
+    const alert = await prisma.realTimeAlert.create({
       data: {
-        alertName,
-        deviceProvisionId: parseInt(deviceProvisionId),
-        sensorName,
-        sensorType,
+        alertName: alertName.trim(),
+        deviceProvisionId: Number(deviceProvisionId),
+        sensorName: sensorName.trim(),
+        sensorType: sensorType.trim(),
         operator,
-        triggerValue: parseFloat(triggerValue),
-        repeatNotification: repeatNotification || false,
-        email,
+        triggerValue: Number(triggerValue),
+        repeatNotification: !!repeatNotification,
+        email: email.trim(),
         alertStatus: true,
         emailStatus: true,
+        createdByUserId: user.id,
+        createdByRole: user.role,
+        organizationId: device.organizationId,
+        vendorId: device.vendorId,
       },
       include: {
         deviceProvision: {
           select: {
             deviceName: true,
             deviceAlias: true,
+            imeiNumber: true,
           },
         },
       },
     });
 
+    console.log("✅ Real-time alert created successfully:", alert.id);
+
+    // Format response with device details
+    const formattedAlert = {
+      id: alert.id,
+      alertName: alert.alertName,
+      deviceProvisionId: alert.deviceProvisionId,
+      deviceName: alert.deviceProvision.deviceName,
+      deviceAlias: alert.deviceProvision.deviceAlias,
+      imeiNumber: alert.deviceProvision.imeiNumber,
+      sensorName: alert.sensorName,
+      sensorType: alert.sensorType,
+      operator: alert.operator,
+      triggerValue: alert.triggerValue,
+      repeatNotification: alert.repeatNotification,
+      email: alert.email,
+      alertStatus: alert.alertStatus,
+      emailStatus: alert.emailStatus,
+      createdAt: alert.createdAt,
+      updatedAt: alert.updatedAt,
+    };
+
     return NextResponse.json(
-      {
-        success: true,
-        message: "Alert created successfully",
-        alert: {
-          id: newAlert.id,
-          alertName: newAlert.alertName,
-          deviceName: newAlert.deviceProvision.deviceName,
-          deviceAlias: newAlert.deviceProvision.deviceAlias,
-          sensorName: newAlert.sensorName,
-          sensorType: newAlert.sensorType,
-          operator: newAlert.operator,
-          triggerValue: newAlert.triggerValue,
-          repeatNotification: newAlert.repeatNotification,
-          email: newAlert.email,
-          alertStatus: newAlert.alertStatus,
-          emailStatus: newAlert.emailStatus,
-        },
-      },
-      { status: 201 }
+      { success: true, alert: formattedAlert, message: "Alert created successfully" },
+      { status: 201, headers: corsHeaders }
     );
   } catch (error) {
-    console.error("Error creating real-time alert:", error);
+    console.error("❌ POST real-time alert error:", error);
     return NextResponse.json(
       {
         success: false,
         message: "Failed to create alert",
         error: error instanceof Error ? error.message : "Unknown error",
       },
-      { status: 500 }
+      { status: 500, headers: corsHeaders }
     );
   }
 }

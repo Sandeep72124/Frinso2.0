@@ -38,15 +38,16 @@ export async function GET(request: NextRequest) {
       let planDetails: any = {}
       
       try {
-        // Try to parse description as JSON (new format)
         const parsed = JSON.parse(plan.description || '{}')
         planDetails = {
           description: parsed.description || '',
+          planCategory: parsed.planCategory || 'DASHBOARD',
           planType: parsed.planType || 'ORGANIZATION',
           entityId: parsed.entityId,
           entityName: parsed.entityName,
           deviceSelection: parsed.deviceSelection,
           selectedDevices: parsed.selectedDevices || [],
+          deviceDetails: parsed.deviceDetails || [], // NEW: full device info
           totalDevices: parsed.totalDevices || 0,
           pricePerDevice: parsed.pricePerDevice || 0,
           dashboardPrice: parsed.dashboardPrice || 0,
@@ -54,17 +55,17 @@ export async function GET(request: NextRequest) {
           offers: parsed.offers || []
         }
       } catch {
-        // Fallback for old format
         planDetails = {
           description: plan.description || '',
+          planCategory: 'DASHBOARD',
           planType: 'ORGANIZATION',
           totalDevices: 0,
           pricePerDevice: 0,
+          deviceDetails: [],
           offers: []
         }
       }
 
-      // Parse features
       let features: string[] = []
       try {
         features = typeof plan.features === 'string' 
@@ -78,12 +79,14 @@ export async function GET(request: NextRequest) {
         id: plan.id,
         name: plan.name,
         description: planDetails.description,
+        planCategory: planDetails.planCategory,
         planType: planDetails.planType,
         duration: plan.duration,
         entityId: planDetails.entityId,
         entityName: planDetails.entityName,
         deviceSelection: planDetails.deviceSelection,
         selectedDevices: planDetails.selectedDevices,
+        deviceDetails: planDetails.deviceDetails,
         totalDevices: planDetails.totalDevices,
         pricePerDevice: planDetails.pricePerDevice,
         dashboardPrice: planDetails.dashboardPrice,
@@ -96,7 +99,6 @@ export async function GET(request: NextRequest) {
       }
     })
 
-    // Filter by type if specified
     const filteredPlans = type 
       ? enhancedPlans.filter(p => p.planType === type)
       : enhancedPlans
@@ -127,12 +129,14 @@ export async function POST(request: NextRequest) {
     const {
       name,
       description,
+      planCategory,
       planType,
       duration,
       entityId,
       entityName,
       deviceSelection,
       selectedDevices,
+      deviceDetails, // NEW: Array of { id, deviceName, imeiNumber, simNumber, deviceAlias }
       totalDevices,
       pricePerDevice,
       dashboardPrice,
@@ -144,9 +148,34 @@ export async function POST(request: NextRequest) {
     } = body
 
     // Validate required fields
-    if (!name || !duration || totalPrice === undefined || totalPrice === null) {
+    if (!name || !duration || !planCategory) {
       return NextResponse.json(
-        { success: false, error: 'Name, duration, and total price are required' },
+        { success: false, error: 'Name, duration, and plan category are required' },
+        { status: 400, headers: corsHeaders }
+      )
+    }
+
+    // Validate pricing based on plan category
+    if (planCategory === 'DASHBOARD') {
+      if (!pricePerDevice || parseFloat(pricePerDevice.toString()) <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'Price per device is required for Dashboard plans' },
+          { status: 400, headers: corsHeaders }
+        )
+      }
+    } else if (planCategory === 'SIM') {
+      if (!simPrice || parseFloat(simPrice.toString()) <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'SIM price is required for SIM plans' },
+          { status: 400, headers: corsHeaders }
+        )
+      }
+    }
+
+    // Validate total price
+    if (totalPrice === undefined || totalPrice === null || parseFloat(totalPrice.toString()) <= 0) {
+      return NextResponse.json(
+        { success: false, error: 'Valid total price is required' },
         { status: 400, headers: corsHeaders }
       )
     }
@@ -168,7 +197,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Parse offers properly
+    // Parse offers
     let parsedOffers = []
     try {
       if (typeof offers === 'string') {
@@ -177,11 +206,10 @@ export async function POST(request: NextRequest) {
         parsedOffers = offers
       }
     } catch (e) {
-      console.error('Error parsing offers:', e)
       parsedOffers = []
     }
 
-    // Parse features properly
+    // Parse features
     let parsedFeatures = []
     try {
       if (typeof features === 'string') {
@@ -190,28 +218,40 @@ export async function POST(request: NextRequest) {
         parsedFeatures = features
       }
     } catch (e) {
-      console.error('Error parsing features:', e)
       parsedFeatures = []
     }
 
-    // Create detailed description with all plan data
+    // Parse device details
+    let parsedDeviceDetails = []
+    try {
+      if (typeof deviceDetails === 'string') {
+        parsedDeviceDetails = JSON.parse(deviceDetails)
+      } else if (Array.isArray(deviceDetails)) {
+        parsedDeviceDetails = deviceDetails
+      }
+    } catch (e) {
+      parsedDeviceDetails = []
+    }
+
+    // Create detailed description with all plan data including device details
     const planDetails = {
       description: description || '',
+      planCategory: planCategory || 'DASHBOARD',
       planType: planType || 'ORGANIZATION',
       entityId: entityId ? parseInt(entityId) : null,
       entityName: entityName || '',
       deviceSelection: deviceSelection || 'ALL',
       selectedDevices: Array.isArray(selectedDevices) ? selectedDevices : [],
+      deviceDetails: parsedDeviceDetails, // Store full device info
       totalDevices: totalDevices ? parseInt(totalDevices.toString()) : 0,
-      pricePerDevice: pricePerDevice ? parseFloat(pricePerDevice.toString()) : 0,
-      dashboardPrice: dashboardPrice ? parseFloat(dashboardPrice.toString()) : 0,
-      simPrice: simPrice ? parseFloat(simPrice.toString()) : 0,
+      pricePerDevice: planCategory === 'DASHBOARD' ? Number(pricePerDevice || 0) : 0,
+      dashboardPrice: planCategory === 'DASHBOARD' ? Number(dashboardPrice || 0) : 0,
+      simPrice: Number(simPrice || 0),
       offers: parsedOffers
     }
 
-    console.log('✅ Plan details:', planDetails)
+    console.log('✅ Plan details with devices:', planDetails)
 
-    // Store all data in description field as JSON
     const enhancedDescription = JSON.stringify(planDetails)
 
     const plan = await prisma.subscriptionPlan.create({

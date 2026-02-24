@@ -18,6 +18,15 @@ interface Device {
   }
 }
 
+interface UserInfo {
+  id: number
+  name: string
+  email: string
+  role: string
+  organizationId?: number | null
+  vendorId?: number | null
+}
+
 interface Toast {
   message: string
   type: 'success' | 'error'
@@ -25,6 +34,9 @@ interface Toast {
 
 export default function MeterReadingReportPage() {
   const router = useRouter()
+
+  // 🔥 Current User State
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null)
 
   const [reportFormat, setReportFormat] = useState('')
   const [method, setMethod] = useState('')
@@ -73,13 +85,50 @@ export default function MeterReadingReportPage() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
+  // 🔥 Fetch current user on mount
   useEffect(() => {
+    fetchCurrentUser()
     fetchDevices()
   }, [])
 
+  // 🔥 Auto-fill email when user is loaded
+  useEffect(() => {
+    if (currentUser && !email) {
+      setEmail(currentUser.email)
+    }
+  }, [currentUser])
+
+  async function fetchCurrentUser() {
+    try {
+      const res = await fetch('http://localhost:3000/api/auth/me', {
+        credentials: 'include',
+      })
+      const data = await res.json()
+      
+      if (data.success && data.user) {
+        setCurrentUser(data.user)
+        localStorage.setItem('user', JSON.stringify(data.user))
+      } else {
+        // Fallback to localStorage
+        const cached = localStorage.getItem('user')
+        if (cached) {
+          setCurrentUser(JSON.parse(cached))
+        }
+      }
+    } catch (error) {
+      console.error('Failed to fetch user:', error)
+      const cached = localStorage.getItem('user')
+      if (cached) {
+        setCurrentUser(JSON.parse(cached))
+      }
+    }
+  }
+
   async function fetchDevices() {
     try {
-      const res = await fetch('http://localhost:3000/api/device-provisions')
+      const res = await fetch('http://localhost:3000/api/device-provisions', {
+        credentials: 'include',
+      })
       const data = await res.json()
       setDevices(data.devices || [])
     } catch (error) {
@@ -116,7 +165,7 @@ export default function MeterReadingReportPage() {
     setEndDate('')
     setReportDay('')
     setReportTime('')
-    setEmail('')
+    setEmail(currentUser?.email || '')
     setSelectedDevices([])
     setSearchDevice('')
   }
@@ -174,6 +223,7 @@ export default function MeterReadingReportPage() {
         // 🔥 MANUAL - IMMEDIATE DOWNLOAD
         const res = await fetch('http://localhost:3000/api/report/meter-reading', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             reportHeader,
@@ -201,9 +251,10 @@ export default function MeterReadingReportPage() {
 
         showToast('✅ Report downloaded successfully!', 'success')
       } else {
-        // 🔥 AUTO-GENERATED - SCHEDULE
+        // 🔥 AUTO-GENERATED - SCHEDULE (FIXED - Pass userId)
         const res = await fetch('http://localhost:3000/api/report/meter-reading', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             reportHeader,
@@ -213,6 +264,10 @@ export default function MeterReadingReportPage() {
             reportTime,
             email,
             deviceIds: selectedDevices,
+            // 🔥 RBAC Fields - Pass current user info
+            userId: currentUser?.id,
+            organizationId: currentUser?.organizationId,
+            vendorId: currentUser?.vendorId,
           }),
         })
 
@@ -223,6 +278,9 @@ export default function MeterReadingReportPage() {
 
         const result = await res.json()
         showToast(`✅ Report scheduled for ${reportDay} at ${reportTime}!`, 'success')
+        
+        // Reset form after successful schedule
+        handleReset()
       }
     } catch (error: any) {
       showToast(error.message || 'Failed to process request', 'error')
@@ -312,16 +370,52 @@ export default function MeterReadingReportPage() {
           margin: '0 auto',
         }}
       >
-        <h1
-          style={{
-            fontSize: '1.5rem',
-            fontWeight: '700',
-            color: '#111827',
-            marginBottom: '2rem',
-          }}
-        >
-          Meter Reading Data Report Config
-        </h1>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
+          <h1
+            style={{
+              fontSize: '1.5rem',
+              fontWeight: '700',
+              color: '#111827',
+            }}
+          >
+            📊 Meter Reading Data Report Config
+          </h1>
+          
+          {/* 🔥 Show current user info */}
+          {currentUser && (
+            <div style={{ 
+              display: 'flex', 
+              alignItems: 'center', 
+              gap: '0.75rem',
+              padding: '0.5rem 1rem',
+              backgroundColor: '#f3f4f6',
+              borderRadius: '0.5rem',
+            }}>
+              <div style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '50%',
+                backgroundColor: '#667eea',
+                color: 'white',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: '600',
+                fontSize: '0.875rem',
+              }}>
+                {currentUser.name?.charAt(0).toUpperCase()}
+              </div>
+              <div>
+                <p style={{ margin: 0, fontSize: '0.875rem', fontWeight: '600', color: '#111827' }}>
+                  {currentUser.name}
+                </p>
+                <p style={{ margin: 0, fontSize: '0.75rem', color: '#6b7280' }}>
+                  {currentUser.role.replace(/_/g, ' ')}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Top Row: Format, Method, Header */}
         <div

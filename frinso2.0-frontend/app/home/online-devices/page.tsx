@@ -78,7 +78,8 @@ export default function OnlineDevicesPage() {
       url.searchParams.append('userRole', currentUser.role)
 
       const res = await fetch(url.toString(), {
-        cache: 'no-store'
+        cache: 'no-store',
+         credentials: 'include',
       })
       const data = await res.json()
       

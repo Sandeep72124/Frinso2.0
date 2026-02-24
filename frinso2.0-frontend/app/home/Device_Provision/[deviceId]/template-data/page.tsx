@@ -39,7 +39,9 @@ export default function TemplateDataPage() {
     try {
       setLoading(true)
       
-      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/template`)
+      const res = await fetch(`http://localhost:3000/api/device-provisions/${deviceId}/data/template`,{
+        credentials: 'include'
+      })
       
       if (!res.ok) throw new Error('Failed to fetch template data')
 
@@ -87,6 +89,7 @@ export default function TemplateDataPage() {
         `http://localhost:3000/api/device-provisions/${deviceId}/data/template`,
         {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
           },

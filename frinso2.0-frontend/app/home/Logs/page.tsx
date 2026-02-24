@@ -59,7 +59,9 @@ export default function LogsPage() {
       if (endDate) params.append("endDate", formatDateForDisplay(endDate));
       if (searchQuery) params.append("search", searchQuery);
 
-      const response = await fetch(`/api/logs?${params.toString()}`);
+      const response = await fetch(`/api/logs?${params.toString()}`,{
+        credentials: 'include',
+      });
       const data = await response.json();
 
       if (data.success) {

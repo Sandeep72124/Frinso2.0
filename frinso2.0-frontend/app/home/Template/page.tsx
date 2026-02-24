@@ -1,29 +1,26 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { FiEdit, FiTrash2, FiDownload, FiPlus, FiX, FiChevronLeft, FiChevronRight, FiCheckCircle, FiAlertCircle, FiAlertTriangle, FiCode } from "react-icons/fi";
+import { FiEdit, FiTrash2, FiDownload, FiPlus, FiX, FiChevronLeft, FiChevronRight, FiCheckCircle, FiAlertCircle, FiAlertTriangle, FiCode, FiBox } from "react-icons/fi";
 import { useRouter } from 'next/navigation'
+
+interface Solution {
+  id: number;
+  key: string;
+  name: string;
+}
 
 interface Template {
   id: number;
   templateName: string;
-  templateDataFormat: string;
-  sensors: TemplateSensor[];
-}
-
-interface TemplateSensor {
-  id: number;
-  templateId: number;
-  tagName: string;
-  templateName?: string;
-}
-
-interface Tag {
-  id: number;
-  tagName: string;
-  unit: string;
-  scalingFactor: number;
-  sensorAlias: string;
+  solutionKey: string;
+  solutionName: string;
+  solution?: {
+    id: number;
+    key: string;
+    name: string;
+  };
+  createdAt?: string;
 }
 
 interface ToastState {
@@ -40,11 +37,10 @@ export default function TemplatesPage() {
   const [isEditMode, setIsEditMode] = useState(false);
   const [currentTemplate, setCurrentTemplate] = useState<Template | null>(null);
   const [loading, setLoading] = useState(false);
-  const router = useRouter()
+  const router = useRouter();
 
-  // Available tags/sensors
-  const [availableTags, setAvailableTags] = useState<Tag[]>([]);
-  const [selectedSensors, setSelectedSensors] = useState<string[]>([]);
+  // Solutions for dropdown
+  const [solutions, setSolutions] = useState<Solution[]>([]);
 
   // Toast state
   const [toast, setToast] = useState<ToastState>({
@@ -68,13 +64,14 @@ export default function TemplatesPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
-  // Form states
+  // Form states - Updated: removed sensors, added solutionKey
   const [formData, setFormData] = useState<{
-    templateName: string
+    templateName: string;
+    solutionKey: string;
   }>({
     templateName: '',
-  })
-
+    solutionKey: '',
+  });
 
   // Show toast function
   const showToast = (message: string, type: 'success' | 'error' | 'warning') => {
@@ -84,10 +81,10 @@ export default function TemplatesPage() {
     }, 3000);
   };
 
-  // Fetch templates on component mount
+  // Fetch templates and solutions on component mount
   useEffect(() => {
     fetchTemplates();
-    fetchTags();
+    fetchSolutions();
   }, []);
 
   // Filter templates based on search query
@@ -97,7 +94,8 @@ export default function TemplatesPage() {
     } else {
       const filtered = templates.filter(
         (template) =>
-          template.templateName.toLowerCase().includes(searchQuery.toLowerCase())
+          template.templateName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          template.solutionName?.toLowerCase().includes(searchQuery.toLowerCase())
       );
       setFilteredTemplates(filtered);
     }
@@ -107,21 +105,24 @@ export default function TemplatesPage() {
   const fetchTemplates = async () => {
     try {
       setLoading(true);
-      const response = await fetch("http://localhost:3000/api/templates");
-      
+      const response = await fetch("http://localhost:3000/api/templates", { credentials: 'include' });
+
       if (!response.ok) {
         throw new Error('Failed to fetch templates');
       }
-      
+
       const data = await response.json();
-      
+
       const rawTemplates = Array.isArray(data) ? data : (data.templates || []);
 
+      // Updated mapping: now includes solutionKey and solutionName
       const templatesArray = rawTemplates.map((t: any) => ({
         id: t.id,
-        templateName: t.name,
-        templateDataFormat: '',
-        sensors: t.sensors || [],
+        templateName: t.name || t.templateName,
+        solutionKey: t.solution?.key || t.solutionKey || '',
+        solutionName: t.solution?.name || t.solutionName || '-',
+        solution: t.solution,
+        createdAt: t.createdAt,
       }));
 
       setTemplates(templatesArray);
@@ -137,22 +138,26 @@ export default function TemplatesPage() {
     }
   };
 
-  const fetchTags = async () => {
+  // Fetch solutions for dropdown
+  const fetchSolutions = async () => {
     try {
-      const response = await fetch("http://localhost:3000/api/tags");
-      
+      const response = await fetch("http://localhost:3000/api/solutions", { credentials: 'include' });
+
       if (!response.ok) {
-        throw new Error('Failed to fetch tags');
+        throw new Error('Failed to fetch solutions');
       }
-      
+
       const data = await response.json();
-      const tagsArray = Array.isArray(data) ? data : (data.tags || []);
-      
-      setAvailableTags(tagsArray);
+      const solutionsArray = Array.isArray(data) ? data : (data.solutions || []);
+      setSolutions(solutionsArray);
     } catch (error) {
-      console.error("Error fetching tags:", error);
-      showToast("Failed to fetch tags", "error");
-      setAvailableTags([]);
+      console.error("Error fetching solutions:", error);
+      // Fallback solutions if API fails
+      setSolutions([
+        { id: 1, key: 'water', name: 'Water' },
+        { id: 2, key: 'effluent', name: 'Effluent' },
+        { id: 3, key: 'energy', name: 'Energy' },
+      ]);
     }
   };
 
@@ -160,29 +165,21 @@ export default function TemplatesPage() {
     setIsEditMode(false);
     setCurrentTemplate(null);
     setFormData({
-      templateName: "",
+      templateName: '',
+      solutionKey: '',
     });
-    setSelectedSensors([]);
     setIsModalOpen(true);
   };
 
-  const handleEdit = (template: any) => {
-    setIsEditMode(true)
-    setCurrentTemplate(template)
-
+  const handleEdit = (template: Template) => {
+    setIsEditMode(true);
+    setCurrentTemplate(template);
     setFormData({
-      templateName: template?.templateName ?? template?.name ?? '',
-    })
-
-    setSelectedSensors(
-      Array.isArray(template?.sensors)
-        ? template.sensors.map((s: any) => s.tagName)
-        : []
-    )
-
-    setIsModalOpen(true)
-  }
-
+      templateName: template.templateName || '',
+      solutionKey: template.solutionKey || template.solution?.key || '',
+    });
+    setIsModalOpen(true);
+  };
 
   const handleDeleteClick = (template: Template) => {
     setDeleteConfirm({
@@ -198,10 +195,11 @@ export default function TemplatesPage() {
     try {
       const response = await fetch(`http://localhost:3000/api/templates/${deleteConfirm.templateId}`, {
         method: "DELETE",
+        credentials: 'include'
       });
 
       if (response.ok) {
-        showToast("Template deleted successfully!", "success");
+        showToast("🗑️ Template deleted successfully!", "success");
         fetchTemplates();
       } else {
         const error = await response.json();
@@ -215,46 +213,36 @@ export default function TemplatesPage() {
     }
   };
 
-  const handleSensorToggle = (tagName: string) => {
-    setSelectedSensors(prev => {
-      if (prev.includes(tagName)) {
-        return prev.filter(s => s !== tagName);
-      } else {
-        return [...prev, tagName];
-      }
-    });
-  };
-
-  const handleRemoveSensor = (tagName: string) => {
-    setSelectedSensors(prev => prev.filter(s => s !== tagName));
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
+    // Validation
     if (!formData.templateName.trim()) {
       showToast("Please enter a template name", "warning");
       return;
     }
 
-    if (selectedSensors.length === 0) {
-      showToast("Please select at least one sensor", "warning");
+    // Updated validation: check for solutionKey instead of sensors
+    if (!formData.solutionKey) {
+      showToast("Please select a solution", "warning");
       return;
     }
 
+    // Updated payload: solutionKey instead of sensors
     const payload = {
-      templateName: formData.templateName,
-      sensors: selectedSensors,
+      templateName: formData.templateName.trim(),
+      solutionKey: formData.solutionKey,
     };
 
     try {
-      const url = isEditMode 
-        ? `http://localhost:3000/api/templates/${currentTemplate?.id}` 
+      const url = isEditMode
+        ? `http://localhost:3000/api/templates/${currentTemplate?.id}`
         : "http://localhost:3000/api/templates";
       const method = isEditMode ? "PUT" : "POST";
 
       const response = await fetch(url, {
         method,
+        credentials: 'include',
         headers: {
           "Content-Type": "application/json",
         },
@@ -266,18 +254,14 @@ export default function TemplatesPage() {
         setIsModalOpen(false);
         fetchTemplates();
         setFormData({
-          templateName: "",
+          templateName: '',
+          solutionKey: '',
         });
-        setSelectedSensors([]);
-        
+
         if (isEditMode) {
-          showToast("Template updated successfully!", "success");
+          showToast("✅ Template updated successfully!", "success");
         } else {
-          showToast("Template created successfully! Redirecting to format page...", "success");
-          // Navigate to format page after creating template
-          setTimeout(() => {
-            router.push(`/home/Template`);
-          }, 1500);
+          showToast("🎉 Template created successfully!", "success");
         }
       } else {
         const error = await response.json();
@@ -296,11 +280,11 @@ export default function TemplatesPage() {
     }
 
     const csvContent = [
-      ["S.NO", "TEMPLATE NAME", "TEMPLATE DATA FORMAT"],
+      ["S.NO", "TEMPLATE NAME", "SOLUTION"],
       ...filteredTemplates.map((template, index) => [
         index + 1,
         template.templateName,
-        template.templateDataFormat,
+        template.solutionName || template.solutionKey,
       ]),
     ]
       .map((row) => row.join(","))
@@ -313,8 +297,28 @@ export default function TemplatesPage() {
     a.download = "templates.csv";
     a.click();
     window.URL.revokeObjectURL(url);
-    
-    showToast("Data exported successfully!", "success");
+
+    showToast("📥 Data exported successfully!", "success");
+  };
+
+  // Get solution badge color based on key
+  const getSolutionBadgeColor = (key: string) => {
+    switch (key?.toLowerCase()) {
+      case "water":
+        return "bg-blue-100 text-blue-700 border-blue-300";
+      case "effluent":
+        return "bg-amber-100 text-amber-700 border-amber-300";
+      case "energy":
+        return "bg-green-100 text-green-700 border-green-300";
+      default:
+        return "bg-gray-100 text-gray-700 border-gray-300";
+    }
+  };
+
+  // Get solution name by key
+  const getSolutionName = (key: string) => {
+    const solution = solutions.find((s) => s.key === key);
+    return solution?.name || key || '-';
   };
 
   // Pagination calculations
@@ -345,7 +349,7 @@ export default function TemplatesPage() {
         {/* Header Section */}
         <div className="mb-8">
           <h1 className="text-4xl font-bold text-gray-800 mb-2">Template Management</h1>
-          <p className="text-gray-600">Manage your device templates and sensor configurations</p>
+          <p className="text-gray-600">Manage your device templates and solution configurations</p>
         </div>
 
         {/* Search and Action Buttons */}
@@ -394,7 +398,7 @@ export default function TemplatesPage() {
           </div>
         </div>
 
-        {/* Table */}
+        {/* Table - Updated: Added Solution column */}
         <div className="bg-white rounded-xl shadow-lg overflow-hidden border border-gray-200">
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -405,6 +409,9 @@ export default function TemplatesPage() {
                   </th>
                   <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase tracking-wider">
                     TEMPLATE NAME
+                  </th>
+                  <th className="px-6 py-4 text-left text-sm font-bold text-gray-700 uppercase tracking-wider">
+                    SOLUTION
                   </th>
                   <th className="px-6 py-4 text-center text-sm font-bold text-gray-700 uppercase tracking-wider">
                     TEMPLATE DATA FORMAT
@@ -417,7 +424,7 @@ export default function TemplatesPage() {
               <tbody className="divide-y divide-gray-200">
                 {loading ? (
                   <tr>
-                    <td colSpan={4} className="px-6 py-12 text-center text-gray-500">
+                    <td colSpan={5} className="px-6 py-12 text-center text-gray-500">
                       <div className="flex flex-col items-center justify-center">
                         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4"></div>
                         <p className="text-lg">Loading...</p>
@@ -426,7 +433,7 @@ export default function TemplatesPage() {
                   </tr>
                 ) : currentTemplates.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-6 py-12 text-center text-gray-500">
+                    <td colSpan={5} className="px-6 py-12 text-center text-gray-500">
                       <div className="flex flex-col items-center justify-center">
                         <FiCode className="w-16 h-16 text-gray-300 mb-4" />
                         <p className="text-lg font-medium">No templates found</p>
@@ -447,6 +454,15 @@ export default function TemplatesPage() {
                       </td>
                       <td className="px-6 py-4 text-sm text-gray-800 font-medium">
                         {template.templateName}
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-medium border ${getSolutionBadgeColor(
+                            template.solutionKey
+                          )}`}
+                        >
+                          {template.solutionName || getSolutionName(template.solutionKey)}
+                        </span>
                       </td>
                       <td className="px-6 py-4 text-center">
                         <button
@@ -547,7 +563,7 @@ export default function TemplatesPage() {
         </div>
       </div>
 
-      {/* Add/Edit Modal */}
+      {/* Add/Edit Modal - Updated: Solution dropdown instead of Sensor selection */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
@@ -555,134 +571,108 @@ export default function TemplatesPage() {
             onClick={() => setIsModalOpen(false)}
           ></div>
 
-          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-3xl mx-4 animate-slideUp border-2 border-gray-200 max-h-[90vh] overflow-y-auto">
-            {/* Template Form Section */}
-            <div className="border-b-2 border-gray-200">
-              <div className="flex justify-between items-center p-6 bg-gradient-to-r from-blue-50 to-indigo-50">
-                <h2 className="text-2xl font-bold text-gray-800">
-                  {isEditMode ? 'Edit Template' : 'Add New Template'}
-                </h2>
-                <button
-                  onClick={() => setIsModalOpen(false)}
-                  className="text-gray-500 hover:text-gray-700 hover:bg-gray-200 p-2 rounded-full transition-all"
-                >
-                  <FiX size={24} />
-                </button>
-              </div>
-
-              <div className="p-6">
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Template Name *
-                </label>
-                <input
-                  type="text"
-                  placeholder="Enter template name"
-                  value={formData.templateName ?? ''}
-                  onChange={(e) =>
-                    setFormData({ templateName: e.target.value })
-                  }
-                  className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                  required
-                />
-              </div>
+          <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-lg mx-4 animate-slideUp border-2 border-gray-200">
+            {/* Modal Header */}
+            <div className="flex justify-between items-center p-6 bg-gradient-to-r from-blue-50 to-indigo-50 border-b-2 border-gray-200 rounded-t-2xl">
+              <h2 className="text-2xl font-bold text-gray-800">
+                {isEditMode ? 'Edit Template' : 'Add New Template'}
+              </h2>
+              <button
+                onClick={() => setIsModalOpen(false)}
+                className="text-gray-500 hover:text-gray-700 hover:bg-gray-200 p-2 rounded-full transition-all"
+              >
+                <FiX size={24} />
+              </button>
             </div>
 
-            {/* Sensor Config Section */}
-            <div className="p-6 bg-gray-50">
-              <h3 className="text-xl font-bold text-gray-800 mb-4">Sensor Configuration</h3>
-              
-              <div className="mb-4">
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Select Sensors *
-                </label>
-                <div className="relative">
-                  <select
-                    onChange={(e) => {
-                      if (e.target.value) {
-                        handleSensorToggle(e.target.value);
-                        e.target.value = "";
-                      }
-                    }}
-                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all appearance-none bg-white cursor-pointer"
-                  >
-                    <option value="">Choose a sensor...</option>
-                    {availableTags.map((tag) => (
-                      <option 
-                        key={tag.id} 
-                        value={tag.tagName}
-                        disabled={selectedSensors.includes(tag.tagName)}
-                      >
-                        {tag.tagName} - {tag.sensorAlias}
-                      </option>
-                    ))}
-                  </select>
-                  <FiChevronRight className="absolute right-4 top-1/2 transform -translate-y-1/2 rotate-90 text-gray-400 pointer-events-none" size={20} />
+            {/* Modal Body */}
+            <form onSubmit={handleSubmit}>
+              <div className="p-6 space-y-6">
+                {/* Template Name */}
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Template Name <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Enter template name"
+                    value={formData.templateName}
+                    onChange={(e) => setFormData({ ...formData, templateName: e.target.value })}
+                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
+                    required
+                  />
                 </div>
+
+                {/* Solution Dropdown - NEW */}
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Select Solution <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <select
+                      value={formData.solutionKey}
+                      onChange={(e) => setFormData({ ...formData, solutionKey: e.target.value })}
+                      className="w-full px-4 py-3 border-2 border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all appearance-none bg-white cursor-pointer"
+                      required
+                    >
+                      <option value="">Select solution...</option>
+                      {solutions.length > 0 ? (
+                        solutions.map((solution) => (
+                          <option key={solution.id} value={solution.key}>
+                            {solution.name}
+                          </option>
+                        ))
+                      ) : (
+                        <>
+                          <option value="water">Water</option>
+                          <option value="effluent">Effluent</option>
+                          <option value="energy">Energy</option>
+                        </>
+                      )}
+                    </select>
+                    <FiChevronRight className="absolute right-4 top-1/2 transform -translate-y-1/2 rotate-90 text-gray-400 pointer-events-none" size={20} />
+                  </div>
+                  <p className="mt-2 text-sm text-gray-500">
+                    Solution determines which sensors will be available for this template
+                  </p>
+                </div>
+
+                {/* Solution Info Card - Shows when solution is selected */}
+                {formData.solutionKey && (
+                  <div className={`p-4 rounded-xl border-2 ${getSolutionBadgeColor(formData.solutionKey)}`}>
+                    <div className="flex items-center gap-3">
+                      <FiBox size={20} />
+                      <div>
+                        <p className="font-semibold">
+                          {getSolutionName(formData.solutionKey)} Solution Selected
+                        </p>
+                        <p className="text-sm opacity-80">
+                          Template will use sensors configured for this solution
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Selected Sensors Table */}
-              {selectedSensors.length > 0 && (
-                <div className="bg-white rounded-xl border-2 border-gray-200 overflow-hidden mt-4">
-                  <div className="overflow-x-auto">
-                    <table className="w-full">
-                      <thead className="bg-gradient-to-r from-gray-50 to-gray-100 border-b-2 border-gray-200">
-                        <tr>
-                          <th className="px-4 py-3 text-left text-sm font-bold text-gray-700">
-                            Template Name
-                          </th>
-                          <th className="px-4 py-3 text-left text-sm font-bold text-gray-700">
-                            Tag Name
-                          </th>
-                          <th className="px-4 py-3 text-center text-sm font-bold text-gray-700">
-                            Action
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-200">
-                        {selectedSensors.map((tagName, idx) => {
-                          const tag = availableTags.find(t => t.tagName === tagName);
-                          return (
-                            <tr key={idx} className="hover:bg-blue-50 transition-colors">
-                              <td className="px-4 py-3 text-sm text-gray-700">
-                                {formData.templateName || '-'}
-                              </td>
-                              <td className="px-4 py-3 text-sm text-gray-700">
-                                {tagName}
-                              </td>
-                              <td className="px-4 py-3 text-center">
-                                <button
-                                  onClick={() => handleRemoveSensor(tagName)}
-                                  className="p-2 text-red-600 hover:bg-red-100 rounded-lg transition-all"
-                                  title="Remove"
-                                >
-                                  <FiTrash2 size={16} />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              <div className="flex gap-4 mt-6">
+              {/* Modal Footer */}
+              <div className="flex gap-4 p-6 pt-0">
                 <button
-                  onClick={handleSubmit}
-                  className="flex-1 bg-gradient-to-r from-blue-500 to-blue-600 text-white py-3.5 rounded-xl hover:from-blue-600 hover:to-blue-700 transition-all font-semibold shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
+                  type="submit"
+                  className="flex-1 bg-gradient-to-r from-blue-500 to-blue-600 text-white py-3.5 rounded-xl hover:from-blue-600 hover:to-blue-700 transition-all font-semibold shadow-lg hover:shadow-xl transform hover:-translate-y-0.5 flex items-center justify-center gap-2"
                 >
+                  <FiCheckCircle size={18} />
                   {isEditMode ? 'Update Template' : 'Create Template'}
                 </button>
                 <button
+                  type="button"
                   onClick={() => setIsModalOpen(false)}
                   className="flex-1 bg-gradient-to-r from-gray-400 to-gray-500 text-white py-3.5 rounded-xl hover:from-gray-500 hover:to-gray-600 transition-all font-semibold shadow-lg hover:shadow-xl transform hover:-translate-y-0.5"
                 >
                   Cancel
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         </div>
       )}

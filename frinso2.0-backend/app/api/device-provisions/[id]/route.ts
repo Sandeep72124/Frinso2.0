@@ -1,3 +1,8 @@
+// ==========================================
+// app/api/device-provisions/[id]/route.ts
+// SMART DEVICE STATUS BASED ON MODBUS CONFIG + DATA FLOW
+// ==========================================
+
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 
@@ -12,7 +17,12 @@ export async function OPTIONS() {
 }
 
 /* ======================================================
-   GET → GET SINGLE DEVICE WITH MODBUS STATUS
+   GET → GET SINGLE DEVICE WITH SMART STATUS DETECTION
+   
+   🔥 STATUS LOGIC:
+   - ACTIVE: Modbus configured + data receiving within (sleepTime * 2) minutes
+   - PENDING: Modbus configured but waiting for first data
+   - INACTIVE: No config OR no recent data
 ====================================================== */
 export async function GET(
   req: NextRequest,
@@ -32,7 +42,7 @@ export async function GET(
         template: { 
           select: { 
             name: true,
-            sensors: true
+            templateSensors: true
           } 
         },
         tagGroup: { select: { name: true } },
@@ -46,7 +56,7 @@ export async function GET(
       )
     }
 
-    // 🔥 FETCH REAL-TIME STATUS FROM DEVICE TABLE
+    // 🔥 FETCH REAL-TIME EMQX STATUS FROM DEVICE TABLE
     let isOnline = false
     let lastSeen = null
     let rssi = null
@@ -62,41 +72,115 @@ export async function GET(
         rssi = deviceStatus.rssi
       }
     } catch (err) {
-      console.error('⚠️ Error fetching device status from Device table:', err)
+      console.error('⚠️ Error fetching device status:', err)
     }
 
-    // 🔥 CHECK MODBUS CONFIG STATUS FROM DATABASE
-    let deviceStatus = 'INACTIVE'  // Default: no config
-    let modbusConfigStatus = null
+    // 🔥 CHECK MODBUS CONFIG FROM DATABASE
+    let modbusConfig = null
+    let sleepTimeMinutes = 3  // Default sleep time
 
     try {
-      const modbusConfig = await prisma.modbusConfig.findUnique({
+      modbusConfig = await prisma.modbusConfig.findUnique({
         where: { deviceId: deviceId },
-        select: { status: true, type: true }
+        select: { 
+          id: true,
+          status: true, 
+          type: true,
+          sleepTime: true,
+          mqttSentAt: true,
+          lastAppliedAt: true,
+          sensors: true,
+        }
       })
 
-      if (modbusConfig) {
-        // 🔥 Use exact status from database
-        modbusConfigStatus = modbusConfig.status
-        
-        // Set device status based on Modbus config status
-        if (modbusConfigStatus === 'PENDING' || modbusConfigStatus === 'ACTIVE') {
-          deviceStatus = 'ACTIVE'
-        } else {
-          deviceStatus = 'INACTIVE'
-        }
-        
-        console.log(`✅ Modbus Config: ${modbusConfig.type}, Status: ${modbusConfig.status} → Device: ${deviceStatus}`)
-      } else {
-        console.log(`⚠️ No Modbus config for device ${deviceId} → Device: INACTIVE`)
+      if (modbusConfig?.sleepTime) {
+        sleepTimeMinutes = modbusConfig.sleepTime
       }
     } catch (err) {
       console.log('⚠️ Error checking Modbus config:', err)
     }
 
-    // 🔥 GENERATE EMOX STATUS STRING (based on online status)
+    // 🔥 CHECK LATEST DATA FROM DeviceData TABLE
+    let lastDataAt: Date | null = null
+    let hasRecentData = false
+    let dataAgeMinutes = 0
+
+    try {
+      const latestData = await prisma.deviceData.findFirst({
+        where: { deviceId: deviceId },
+        orderBy: { timestamp: 'desc' },
+        select: { timestamp: true }
+      })
+
+      if (latestData) {
+        lastDataAt = latestData.timestamp
+        
+        // 🔥 Check if data is recent (within sleepTime * 2 + 1 minute buffer)
+        const now = new Date()
+        dataAgeMinutes = (now.getTime() - new Date(lastDataAt).getTime()) / (1000 * 60)
+        const threshold = (sleepTimeMinutes * 2) + 1  // sleepTime * 2 + 1 minute buffer
+        
+        hasRecentData = dataAgeMinutes <= threshold
+        
+        console.log(`📊 Device ${deviceId}: Last data ${dataAgeMinutes.toFixed(1)} min ago, threshold ${threshold} min, hasRecentData: ${hasRecentData}`)
+      }
+    } catch (err) {
+      console.log('⚠️ Error checking latest data:', err)
+    }
+
+    // 🔥 SMART STATUS DETERMINATION
+    let deviceStatus = 'INACTIVE'
+    let statusReason = 'No Modbus configuration'
+    let statusColor = 'gray'
+
+    if (modbusConfig) {
+      const configStatus = modbusConfig.status
+
+      if (configStatus === 'SENT' || configStatus === 'ACTIVE') {
+        // Config was successfully sent to device
+        if (hasRecentData) {
+          // ✅ Data is flowing within expected interval
+          deviceStatus = 'ACTIVE'
+          statusReason = `Data receiving (every ${sleepTimeMinutes} min)`
+          statusColor = 'green'
+        } else if (lastDataAt) {
+          // ⚠️ Config sent but no recent data
+          deviceStatus = 'INACTIVE'
+          statusReason = `No data for ${Math.round(dataAgeMinutes)} min (expected every ${sleepTimeMinutes} min)`
+          statusColor = 'red'
+        } else {
+          // ⏳ Config sent but no data at all yet
+          deviceStatus = 'PENDING'
+          statusReason = 'Waiting for first data packet'
+          statusColor = 'yellow'
+        }
+      } else if (configStatus === 'PENDING') {
+        // Config is being sent
+        deviceStatus = 'PENDING'
+        statusReason = 'Configuration in progress...'
+        statusColor = 'yellow'
+      } else if (configStatus === 'MQTT_FAILED' || configStatus === 'PUBLISH_FAILED') {
+        // Config failed to send
+        deviceStatus = 'INACTIVE'
+        statusReason = 'Configuration failed to send'
+        statusColor = 'red'
+      } else {
+        deviceStatus = 'INACTIVE'
+        statusReason = `Config status: ${configStatus}`
+        statusColor = 'gray'
+      }
+    } else {
+      // No Modbus config exists
+      deviceStatus = 'INACTIVE'
+      statusReason = 'Modbus not configured'
+      statusColor = 'gray'
+    }
+
+    console.log(`✅ Device ${deviceId}: Status=${deviceStatus}, Reason=${statusReason}`)
+
+    // 🔥 GENERATE EMQX STATUS STRING
     const emoxStatus = isOnline 
-      ? `Connected ${lastSeen ? new Date(lastSeen).toLocaleString('en-US', {
+      ? `Connected ${lastSeen ? new Date(lastSeen).toLocaleString('en-IN', {
           year: 'numeric',
           month: '2-digit',
           day: '2-digit',
@@ -104,16 +188,15 @@ export async function GET(
           minute: '2-digit',
           second: '2-digit',
           hour12: false
-        }) : new Date().toLocaleString('en-US', {
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false
-        })}`
-      : 'Disconnected N/A'
+        }) : ''}`
+      : 'Disconnected'
+
+    // 🔥 MAP templateSensors TO sensors FORMAT
+    const sensors = device.template?.templateSensors?.map(s => ({
+      tagName: s.tagName,
+      label: s.label || s.tagName,
+      unit: s.unit || ''
+    })) || []
 
     // 🔥 BUILD RESPONSE
     const response = {
@@ -127,10 +210,20 @@ export async function GET(
       latitude: device.latitude,
       longitude: device.longitude,
       
-      // 🔥 STATUS FIELDS
-      status: deviceStatus,  // ← Based on Modbus config from DB
-      isOnline: isOnline,    // ← Real device connection status
+      // 🔥 STATUS FIELDS - Smart Detection
+      status: deviceStatus,
+      statusReason: statusReason,
+      statusColor: statusColor,
+      isOnline: isOnline,
       emoxStatus: emoxStatus,
+      
+      // 🔥 Data Flow Info
+      lastDataAt: lastDataAt ? new Date(lastDataAt).toLocaleString('en-IN') : null,
+      lastDataTimestamp: lastDataAt,
+      hasRecentData: hasRecentData,
+      dataAgeMinutes: Math.round(dataAgeMinutes),
+      sleepTimeMinutes: sleepTimeMinutes,
+      expectedDataInterval: `${sleepTimeMinutes} min`,
       
       // Organization
       organizationId: device.organizationId,
@@ -152,7 +245,7 @@ export async function GET(
       templateId: device.templateId,
       template: device.template?.name ?? null,
       templateName: device.template?.name ?? null,
-      sensors: device.template?.sensors ?? [],
+      sensors: sensors,
       
       // Tag Group
       tagGroupId: device.tagGroupId,
@@ -164,8 +257,16 @@ export async function GET(
       lastSeen: lastSeen,
       rssi: rssi,
       
-      // Modbus Config Info
-      modbusConfigStatus: modbusConfigStatus
+      // 🔥 Modbus Config Info
+      modbusConfig: modbusConfig ? {
+        id: modbusConfig.id,
+        status: modbusConfig.status,
+        type: modbusConfig.type,
+        sleepTime: modbusConfig.sleepTime,
+        sensorsCount: Array.isArray(modbusConfig.sensors) ? modbusConfig.sensors.length : 0,
+        lastAppliedAt: modbusConfig.lastAppliedAt,
+        mqttSentAt: modbusConfig.mqttSentAt,
+      } : null,
     }
 
     return NextResponse.json({ 
@@ -310,32 +411,24 @@ export async function DELETE(
 
     // Delete related data
     try {
-      await prisma.deviceData.deleteMany({
-        where: { deviceId: deviceId },
-      })
+      await prisma.deviceData.deleteMany({ where: { deviceId: deviceId } })
     } catch (err) {
       console.log('⚠️ No DeviceData to delete')
     }
 
     try {
-      await prisma.device.delete({
-        where: { deviceId: device.imeiNumber }
-      })
+      await prisma.device.delete({ where: { deviceId: device.imeiNumber } })
     } catch (err) {
       console.log('⚠️ Device not found in Device table')
     }
 
     try {
-      await prisma.modbusConfig.delete({
-        where: { deviceId: deviceId }
-      })
+      await prisma.modbusConfig.delete({ where: { deviceId: deviceId } })
     } catch (err) {
       console.log('⚠️ No Modbus config to delete')
     }
 
-    await prisma.deviceProvision.delete({
-      where: { id: deviceId },
-    })
+    await prisma.deviceProvision.delete({ where: { id: deviceId } })
 
     return NextResponse.json(
       { success: true, message: 'Device deleted successfully' },
@@ -345,177 +438,6 @@ export async function DELETE(
     console.error('❌ DELETE device error:', e)
     return NextResponse.json(
       { error: 'Delete failed', details: String(e) },
-      { status: 500, headers: corsHeaders }
-    )
-  }
-}
-
-/* ======================================================
-   POST → SAVE MODBUS CONFIGURATION
-====================================================== */
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
-  try {
-    const params = await context.params
-    const deviceId = Number(params.id)
-    const body = await req.json()
-
-    if (!deviceId || isNaN(deviceId)) {
-      return NextResponse.json(
-        { error: 'Invalid device ID' },
-        { status: 400, headers: corsHeaders }
-      )
-    }
-
-    if (!body.type || !['rtu', 'tcp'].includes(body.type)) {
-      return NextResponse.json(
-        { error: 'Config type must be "rtu" or "tcp"' },
-        { status: 400, headers: corsHeaders }
-      )
-    }
-
-    if (!body.config || typeof body.config !== 'object') {
-      return NextResponse.json(
-        { error: 'Config object is required' },
-        { status: 400, headers: corsHeaders }
-      )
-    }
-
-    if (!Array.isArray(body.sensors)) {
-      return NextResponse.json(
-        { error: 'Sensors must be an array' },
-        { status: 400, headers: corsHeaders }
-      )
-    }
-
-    // Validate RTU
-    if (body.type === 'rtu') {
-      const { baudRate, stopBits, parity, wordLength } = body.config
-      if (!baudRate || stopBits === undefined || parity === undefined || !wordLength) {
-        return NextResponse.json(
-          { error: 'RTU: All fields required' },
-          { status: 400, headers: corsHeaders }
-        )
-      }
-    }
-
-    // Validate TCP
-    if (body.type === 'tcp') {
-      const { ipAddress, port, unitId } = body.config
-      if (!ipAddress || !port || !unitId) {
-        return NextResponse.json(
-          { error: 'TCP: All fields required' },
-          { status: 400, headers: corsHeaders }
-        )
-      }
-
-      const ipRegex = /^(\d{1,3}\.){3}\d{1,3}$/
-      if (!ipRegex.test(ipAddress)) {
-        return NextResponse.json(
-          { error: 'Invalid IP address format' },
-          { status: 400, headers: corsHeaders }
-        )
-      }
-
-      const portNum = Number(port)
-      if (portNum < 1 || portNum > 65535) {
-        return NextResponse.json(
-          { error: 'Port must be between 1 and 65535' },
-          { status: 400, headers: corsHeaders }
-        )
-      }
-    }
-
-    // Validate sensors
-    if (body.sensors.length > 0) {
-      for (const sensor of body.sensors) {
-        if (!sensor.parameterName) {
-          return NextResponse.json(
-            { error: 'All sensors must have a parameter name' },
-            { status: 400, headers: corsHeaders }
-          )
-        }
-
-        const address = Number(sensor.registerAddress)
-        if (isNaN(address) || address < 0 || address > 65535) {
-          return NextResponse.json(
-            { error: `Register address must be between 0 and 65535` },
-            { status: 400, headers: corsHeaders }
-          )
-        }
-
-        const slaveId = Number(sensor.slaveId)
-        if (isNaN(slaveId) || slaveId < 1 || slaveId > 247) {
-          return NextResponse.json(
-            { error: `Slave ID must be between 1 and 247` },
-            { status: 400, headers: corsHeaders }
-          )
-        }
-      }
-    }
-
-    // Check device exists
-    const device = await prisma.deviceProvision.findUnique({
-      where: { id: deviceId },
-      select: { id: true, imeiNumber: true, deviceName: true }
-    })
-
-    if (!device) {
-      return NextResponse.json(
-        { error: 'Device not found' },
-        { status: 404, headers: corsHeaders }
-      )
-    }
-
-    // Save config with status = PENDING
-    const modbusConfig = await prisma.modbusConfig.upsert({
-      where: { deviceId: deviceId },
-      update: {
-        type: body.type,
-        configJson: body.config,
-        sensorsJson: body.sensors,
-        status: 'PENDING',
-        mqttSentAt: new Date(),
-        updatedAt: new Date()
-      },
-      create: {
-        deviceId: deviceId,
-        type: body.type,
-        configJson: body.config,
-        sensorsJson: body.sensors,
-        status: 'PENDING',
-        mqttSentAt: new Date(),
-      }
-    })
-
-    console.log(`✅ Config saved: ${body.type.toUpperCase()}, Status: PENDING`)
-
-    return NextResponse.json(
-      {
-        success: true,
-        message: `${body.type.toUpperCase()} configuration saved successfully!`,
-        deviceStatus: 'ACTIVE',
-        config: {
-          id: modbusConfig.id,
-          type: modbusConfig.type,
-          status: modbusConfig.status,
-          sensorsCount: body.sensors.length,
-        },
-        device: {
-          id: device.id,
-          imei: device.imeiNumber,
-          name: device.deviceName,
-        },
-        mqttTopic: `nanopi/gateway/command/${device.imeiNumber}`
-      },
-      { status: 201, headers: corsHeaders }
-    )
-  } catch (error) {
-    console.error('❌ POST Modbus Config Error:', error)
-    return NextResponse.json(
-      { error: 'Failed to save configuration', details: String(error) },
       { status: 500, headers: corsHeaders }
     )
   }

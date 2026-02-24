@@ -56,7 +56,9 @@ export default function VendorsPage() {
 
   const fetchVendors = async () => {
     try {
-      const res = await fetch('http://localhost:3000/api/vendors')
+      const res = await fetch('http://localhost:3000/api/vendors', {
+        credentials: 'include'  // ✅ ADDED
+      })
       const data = await res.json()
       setVendors(data.vendors || [])
     } catch (error) {
@@ -67,7 +69,9 @@ export default function VendorsPage() {
 
   const fetchOrganizations = async () => {
     try {
-      const res = await fetch('http://localhost:3000/api/organizations')
+      const res = await fetch('http://localhost:3000/api/organizations', {
+        credentials: 'include'  // ✅ ADDED
+      })
       const data = await res.json()
       setOrganizations(data.data || [])
     } catch (error) {
@@ -104,6 +108,7 @@ export default function VendorsPage() {
     try {
       const res = await fetch(`http://localhost:3000/api/vendors/${id}`, {
         method: 'DELETE',
+        credentials: 'include'  // ✅ ADDED
       })
 
       if (!res.ok) throw new Error('Failed to delete vendor')
@@ -145,6 +150,7 @@ export default function VendorsPage() {
       const res = await fetch(url, {
         method: editingVendor ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',  // ✅ ADDED
         body: JSON.stringify(formData),
       })
 
@@ -173,27 +179,29 @@ export default function VendorsPage() {
     }
   }
 
- const handleExport = async () => {
-  try {
-    const res = await fetch('http://localhost:3000/api/vendors/export')
+  const handleExport = async () => {
+    try {
+      const res = await fetch('http://localhost:3000/api/vendors/export', {
+        credentials: 'include'  // ✅ ADDED
+      })
 
-    if (!res.ok) throw new Error('Export failed')
+      if (!res.ok) throw new Error('Export failed')
 
-    const blob = await res.blob()
-    const url = window.URL.createObjectURL(blob)
+      const blob = await res.blob()
+      const url = window.URL.createObjectURL(blob)
 
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'vendors_export.csv'
-    document.body.appendChild(a)
-    a.click()
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'vendors_export.csv'
+      document.body.appendChild(a)
+      a.click()
 
-    a.remove()
-    window.URL.revokeObjectURL(url)
-  } catch (error) {
-    alert('Failed to export vendors')
+      a.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (error) {
+      alert('Failed to export vendors')
+    }
   }
-}
 
   // Filter and paginate
   const filteredVendors = vendors.filter(

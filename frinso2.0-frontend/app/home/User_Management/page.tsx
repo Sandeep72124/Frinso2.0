@@ -89,7 +89,9 @@ export default function UserManagementPage() {
 
   async function fetchUsers() {
     try {
-      const res = await fetch('http://localhost:3000/api/users')
+      const res = await fetch('http://localhost:3000/api/users', {
+        credentials: 'include'  // ✅ FIXED
+      })
       const data = await res.json()
       setUsers(data.users || [])
     } catch (error) {
@@ -99,7 +101,9 @@ export default function UserManagementPage() {
 
   async function fetchOrganizations() {
     try {
-      const res = await fetch('http://localhost:3000/api/organizations')
+      const res = await fetch('http://localhost:3000/api/organizations', {
+        credentials: 'include'  // ✅ FIXED
+      })
       const data = await res.json()
       setOrganizations(data.data || [])
     } catch (error) {
@@ -109,7 +113,9 @@ export default function UserManagementPage() {
 
   async function fetchVendors() {
     try {
-      const res = await fetch('http://localhost:3000/api/vendors')
+      const res = await fetch('http://localhost:3000/api/vendors', {
+        credentials: 'include'  // ✅ FIXED
+      })
       const data = await res.json()
       setVendors(data.vendors || [])
     } catch (error) {
@@ -259,6 +265,7 @@ export default function UserManagementPage() {
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',  // ✅ FIXED
         body: JSON.stringify(payload),
       })
 
@@ -297,6 +304,7 @@ export default function UserManagementPage() {
     try {
       const res = await fetch(`http://localhost:3000/api/users/${id}`, {
         method: 'DELETE',
+        credentials: 'include'  // ✅ FIXED
       })
 
       if (!res.ok) throw new Error('Failed to delete user')
@@ -315,6 +323,7 @@ export default function UserManagementPage() {
       const res = await fetch(`http://localhost:3000/api/users/${user.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',  // ✅ FIXED
         body: JSON.stringify({ isActive: newStatus }),
       })
 

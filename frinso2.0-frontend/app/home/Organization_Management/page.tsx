@@ -49,7 +49,9 @@ export default function OrganizationPage() {
   /* ================= FETCH TEMPLATES ================= */
   const fetchTemplates = async () => {
     try {
-      const res = await fetch('http://localhost:3000/api/templates')
+      const res = await fetch('http://localhost:3000/api/templates', {
+        credentials: 'include'  // ✅ ADDED
+      })
       const data = await res.json()
 
       const list = Array.isArray(data) ? data : data.templates ?? []
@@ -70,6 +72,7 @@ export default function OrganizationPage() {
     try {
       const res = await fetch('http://localhost:3000/api/organizations', {
         cache: 'no-store',
+        credentials: 'include'  // ✅ ADDED
       })
       const json = await res.json()
       setData(json.data || [])
@@ -113,7 +116,11 @@ export default function OrganizationPage() {
     const method = editingOrg ? 'PUT' : 'POST'
 
     try {
-      await fetch(url, { method, body: form })
+      await fetch(url, { 
+        method, 
+        body: form,
+        credentials: 'include'  // ✅ ADDED
+      })
 
       if (editingOrg) {
         showAlert('success', 'Organization edited successfully! 🎉')
@@ -129,6 +136,26 @@ export default function OrganizationPage() {
       fetchOrganizations()
     } catch (err) {
       showAlert('error', 'Something went wrong!')
+    }
+  }
+
+  /* ================= DELETE HANDLER ================= */
+  const handleDelete = async () => {
+    if (!showDelete) return
+    
+    try {
+      await fetch(
+        `http://localhost:3000/api/organizations/${showDelete.id}`,
+        { 
+          method: 'DELETE',
+          credentials: 'include'  // ✅ ADDED
+        }
+      )
+      showAlert('success', 'Organization deleted successfully!')
+      setShowDelete(null)
+      fetchOrganizations()
+    } catch (err) {
+      showAlert('error', 'Failed to delete organization!')
     }
   }
 
@@ -562,15 +589,7 @@ export default function OrganizationPage() {
                 Cancel
               </button>
               <button
-                onClick={async () => {
-                  await fetch(
-                    `http://localhost:3000/api/organizations/${showDelete.id}`,
-                    { method: 'DELETE' }
-                  )
-                  showAlert('success', 'Organization deleted successfully!')
-                  setShowDelete(null)
-                  fetchOrganizations()
-                }}
+                onClick={handleDelete}
                 className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors"
               >
                 Yes, Delete

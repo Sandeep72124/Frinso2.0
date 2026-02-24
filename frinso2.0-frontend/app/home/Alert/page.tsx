@@ -1,113 +1,353 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+
+interface UserInfo {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+}
+
+interface AlertStats {
+  total: number;
+  active: number;
+}
 
 export default function AlertsPage() {
   const router = useRouter();
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
   const [alertCounts, setAlertCounts] = useState({
-    realTime: 0,
-    consumption: 0,
-    dailyKLD: 0,
+    realTime: { total: 0, active: 0 },
+    consumption: { total: 0, active: 0 },
+    dailyKLD: { total: 0, active: 0 },
   });
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetchAlertCounts();
+  const fetchCurrentUser = useCallback(async () => {
+    try {
+      const response = await fetch("http://localhost:3000/api/auth/me", { credentials: "include" });
+      if (response.ok) {
+        const data = await response.json();
+        setCurrentUser(data.user);
+      }
+    } catch (error) {
+      console.error("Error fetching user:", error);
+    }
   }, []);
 
-  const fetchAlertCounts = async () => {
+  const fetchAlertCounts = useCallback(async () => {
     try {
-      // Fetch Real-Time Alerts
-      const realTimeRes = await fetch("http://localhost:3000/api/alerts/real-time");
-      const realTimeData = await realTimeRes.json();
+      const [realTimeRes, consumptionRes, dailyKLDRes] = await Promise.all([
+        fetch("http://localhost:3000/api/alerts/real-time", { credentials: "include" }),
+        fetch("http://localhost:3000/api/alerts/consumption", { credentials: "include" }),
+        fetch("http://localhost:3000/api/alerts/daily-kld", { credentials: "include" }),
+      ]);
 
-      // Fetch Consumption Alerts
-      const consumptionRes = await fetch("http://localhost:3000/api/alerts/consumption");
-      const consumptionData = await consumptionRes.json();
-
-      // Fetch Daily KLD Alerts
-      const dailyKLDRes = await fetch("http://localhost:3000/api/alerts/daily-kld");
-      const dailyKLDData = await dailyKLDRes.json();
+      const [realTimeData, consumptionData, dailyKLDData] = await Promise.all([
+        realTimeRes.json(),
+        consumptionRes.json(),
+        dailyKLDRes.json(),
+      ]);
 
       setAlertCounts({
-        realTime: realTimeData.alerts?.length || 0,
-        consumption: consumptionData.alerts?.length || 0,
-        dailyKLD: dailyKLDData.alerts?.length || 0,
+        realTime: {
+          total: realTimeData.alerts?.length || 0,
+          active: realTimeData.alerts?.filter((a: any) => a.alertStatus)?.length || 0,
+        },
+        consumption: {
+          total: consumptionData.alerts?.length || 0,
+          active: consumptionData.alerts?.filter((a: any) => a.alertStatus)?.length || 0,
+        },
+        dailyKLD: {
+          total: dailyKLDData.alerts?.length || 0,
+          active: dailyKLDData.alerts?.filter((a: any) => a.alertStatus)?.length || 0,
+        },
       });
     } catch (error) {
       console.error("Error fetching alert counts:", error);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchCurrentUser();
+    fetchAlertCounts();
+  }, [fetchCurrentUser, fetchAlertCounts]);
+
+  const totalAlerts =
+    alertCounts.realTime.total + alertCounts.consumption.total + alertCounts.dailyKLD.total;
+  const totalActive =
+    alertCounts.realTime.active + alertCounts.consumption.active + alertCounts.dailyKLD.active;
 
   const alertCards = [
     {
-      id: 1,
-      title: "Real-Time Alert",
-      icon: "🚀",
-      gradient: "from-purple-400 to-blue-500",
+      id: "real-time",
+      title: "Real-Time Alerts",
+      description: "Monitor sensor values in real-time and get instant notifications",
+      icon: "⚡",
+      color: "#0891b2",
+      lightColor: "#ecfeff",
       route: "/home/Alert/real-time",
-      count: alertCounts.realTime,
+      stats: alertCounts.realTime,
     },
     {
-      id: 2,
-      title: "Consumption Alert",
+      id: "consumption",
+      title: "Consumption Alerts",
+      description: "Track daily and monthly consumption patterns",
       icon: "📊",
-      gradient: "from-yellow-400 to-orange-500",
+      color: "#f59e0b",
+      lightColor: "#fffbeb",
       route: "/home/Alert/consumption",
-      count: alertCounts.consumption,
+      stats: alertCounts.consumption,
     },
     {
-      id: 3,
-      title: "Daily KLD Alert",
-      icon: "📅",
-      gradient: "from-yellow-300 to-yellow-500",
+      id: "daily-kld",
+      title: "Daily KLD Alerts",
+      description: "Monitor kiloliters per day usage thresholds",
+      icon: "💧",
+      color: "#8b5cf6",
+      lightColor: "#f5f3ff",
       route: "/home/Alert/daily-kld",
-      count: alertCounts.dailyKLD,
+      stats: alertCounts.dailyKLD,
     },
   ];
 
+  const getRoleBadgeColor = (role: string) => {
+    const colors: Record<string, string> = {
+      SUPER_ADMIN: "#7c3aed",
+      ORGANIZATION: "#2563eb",
+      SUB_ADMIN: "#0891b2",
+      VENDOR: "#ea580c",
+      END_USER: "#16a34a",
+    };
+    return colors[role] || "#6b7280";
+  };
+
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
-        padding: "40px 20px",
-      }}
-    >
-      <div style={{ maxWidth: "1200px", margin: "0 auto" }}>
-        <h1
+    <div style={{ minHeight: "100vh", background: "#f8fafc" }}>
+      {/* Header */}
+      <div
+        style={{
+          background: "white",
+          borderBottom: "1px solid #e2e8f0",
+          padding: "24px 40px",
+        }}
+      >
+        <div
           style={{
-            fontSize: "2.5rem",
-            fontWeight: "bold",
-            color: "white",
-            marginBottom: "40px",
-            textAlign: "center",
+            maxWidth: "1200px",
+            margin: "0 auto",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
           }}
         >
-          Alert Management
-        </h1>
+          <div>
+            <h1
+              style={{
+                fontSize: "1.75rem",
+                fontWeight: "700",
+                color: "#0f172a",
+                margin: 0,
+              }}
+            >
+              Alert Management
+            </h1>
+            <p style={{ color: "#64748b", margin: "4px 0 0 0", fontSize: "0.95rem" }}>
+              Configure and monitor your device alerts
+            </p>
+          </div>
+
+          {currentUser && (
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <div style={{ textAlign: "right" }}>
+                <p style={{ margin: 0, fontWeight: "600", color: "#0f172a" }}>
+                  {currentUser.name}
+                </p>
+                <span
+                  style={{
+                    fontSize: "0.75rem",
+                    background: getRoleBadgeColor(currentUser.role),
+                    color: "white",
+                    padding: "2px 8px",
+                    borderRadius: "4px",
+                  }}
+                >
+                  {currentUser.role.replace(/_/g, " ")}
+                </span>
+              </div>
+              <div
+                style={{
+                  width: "44px",
+                  height: "44px",
+                  borderRadius: "50%",
+                  background: "#e2e8f0",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontWeight: "600",
+                  color: "#475569",
+                  fontSize: "1.1rem",
+                }}
+              >
+                {currentUser.name?.charAt(0).toUpperCase()}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div style={{ maxWidth: "1200px", margin: "0 auto", padding: "32px 40px" }}>
+        {/* Summary Stats */}
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(3, 1fr)",
+            gap: "20px",
+            marginBottom: "32px",
+          }}
+        >
+          <div
+            style={{
+              background: "white",
+              borderRadius: "12px",
+              padding: "24px",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <div
+                style={{
+                  width: "48px",
+                  height: "48px",
+                  borderRadius: "10px",
+                  background: "#f1f5f9",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: "1.5rem",
+                }}
+              >
+                📋
+              </div>
+              <div>
+                <p style={{ margin: 0, color: "#64748b", fontSize: "0.875rem" }}>Total Alerts</p>
+                <p style={{ margin: 0, fontSize: "1.75rem", fontWeight: "700", color: "#0f172a" }}>
+                  {loading ? "—" : totalAlerts}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              background: "white",
+              borderRadius: "12px",
+              padding: "24px",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <div
+                style={{
+                  width: "48px",
+                  height: "48px",
+                  borderRadius: "10px",
+                  background: "#dcfce7",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: "1.5rem",
+                }}
+              >
+                ✅
+              </div>
+              <div>
+                <p style={{ margin: 0, color: "#64748b", fontSize: "0.875rem" }}>Active Alerts</p>
+                <p style={{ margin: 0, fontSize: "1.75rem", fontWeight: "700", color: "#16a34a" }}>
+                  {loading ? "—" : totalActive}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              background: "white",
+              borderRadius: "12px",
+              padding: "24px",
+              border: "1px solid #e2e8f0",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+              <div
+                style={{
+                  width: "48px",
+                  height: "48px",
+                  borderRadius: "10px",
+                  background: "#fef3c7",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: "1.5rem",
+                }}
+              >
+                ⏸️
+              </div>
+              <div>
+                <p style={{ margin: 0, color: "#64748b", fontSize: "0.875rem" }}>Inactive Alerts</p>
+                <p style={{ margin: 0, fontSize: "1.75rem", fontWeight: "700", color: "#d97706" }}>
+                  {loading ? "—" : totalAlerts - totalActive}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Alert Type Cards */}
+        <div style={{ marginBottom: "16px" }}>
+          <h2 style={{ fontSize: "1.125rem", fontWeight: "600", color: "#0f172a", margin: "0 0 16px 0" }}>
+            Alert Types
+          </h2>
+        </div>
 
         {loading ? (
           <div
             style={{
-              textAlign: "center",
-              color: "white",
-              fontSize: "1.2rem",
-              padding: "50px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "80px",
+              background: "white",
+              borderRadius: "12px",
+              border: "1px solid #e2e8f0",
             }}
           >
-            Loading alerts...
+            <div style={{ textAlign: "center" }}>
+              <div
+                style={{
+                  width: "40px",
+                  height: "40px",
+                  border: "3px solid #e2e8f0",
+                  borderTopColor: "#0891b2",
+                  borderRadius: "50%",
+                  animation: "spin 1s linear infinite",
+                  margin: "0 auto 16px",
+                }}
+              />
+              <p style={{ color: "#64748b", margin: 0 }}>Loading alerts...</p>
+            </div>
           </div>
         ) : (
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
-              gap: "30px",
-              padding: "20px",
+              gridTemplateColumns: "repeat(3, 1fr)",
+              gap: "20px",
             }}
           >
             {alertCards.map((card) => (
@@ -116,178 +356,273 @@ export default function AlertsPage() {
                 onClick={() => router.push(card.route)}
                 style={{
                   background: "white",
-                  borderRadius: "20px",
-                  padding: "30px",
-                  boxShadow: "0 10px 30px rgba(0,0,0,0.2)",
-                  cursor: "pointer",
-                  transition: "all 0.3s ease",
-                  position: "relative",
+                  borderRadius: "12px",
+                  border: "1px solid #e2e8f0",
                   overflow: "hidden",
+                  cursor: "pointer",
+                  transition: "all 0.2s ease",
                 }}
                 onMouseEnter={(e) => {
-                  e.currentTarget.style.transform = "translateY(-10px)";
-                  e.currentTarget.style.boxShadow =
-                    "0 15px 40px rgba(0,0,0,0.3)";
+                  e.currentTarget.style.transform = "translateY(-4px)";
+                  e.currentTarget.style.boxShadow = "0 12px 24px rgba(0,0,0,0.08)";
+                  e.currentTarget.style.borderColor = card.color;
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.transform = "translateY(0)";
-                  e.currentTarget.style.boxShadow =
-                    "0 10px 30px rgba(0,0,0,0.2)";
+                  e.currentTarget.style.boxShadow = "none";
+                  e.currentTarget.style.borderColor = "#e2e8f0";
                 }}
               >
-                {/* Background Circle Decoration */}
+                {/* Card Header */}
                 <div
                   style={{
-                    position: "absolute",
-                    top: "-50px",
-                    right: "-50px",
-                    width: "150px",
-                    height: "150px",
-                    background: `linear-gradient(135deg, ${card.gradient})`,
-                    borderRadius: "50%",
-                    opacity: "0.1",
-                  }}
-                />
-
-                {/* Alert Count Badge */}
-                {card.count > 0 && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      top: "20px",
-                      right: "20px",
-                      background: "linear-gradient(135deg, #ef4444 0%, #dc2626 100%)",
-                      color: "white",
-                      borderRadius: "50%",
-                      width: "50px",
-                      height: "50px",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      fontWeight: "bold",
-                      fontSize: "1.2rem",
-                      boxShadow: "0 4px 15px rgba(239, 68, 68, 0.4)",
-                      animation: "pulse 2s infinite",
-                    }}
-                  >
-                    {card.count}
-                  </div>
-                )}
-
-                {/* Icon */}
-                <div
-                  style={{
-                    width: "80px",
-                    height: "80px",
-                    borderRadius: "20px",
-                    background: `linear-gradient(135deg, ${card.gradient})`,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    fontSize: "2.5rem",
-                    marginBottom: "20px",
-                    boxShadow: "0 5px 15px rgba(0,0,0,0.2)",
+                    padding: "24px 24px 20px",
+                    borderBottom: "1px solid #f1f5f9",
                   }}
                 >
-                  {card.icon}
-                </div>
-
-                {/* Title */}
-                <h2
-                  style={{
-                    fontSize: "1.5rem",
-                    fontWeight: "bold",
-                    color: "#1a202c",
-                    marginBottom: "10px",
-                  }}
-                >
-                  {card.title}
-                </h2>
-
-                {/* Description with Count */}
-                <p
-                  style={{
-                    color: "#718096",
-                    fontSize: "0.95rem",
-                    marginBottom: "10px",
-                  }}
-                >
-                  {card.count > 0
-                    ? `${card.count} active alert${card.count > 1 ? "s" : ""}`
-                    : "No active alerts"}
-                </p>
-
-                {/* Status Indicator */}
-                {card.count > 0 && (
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "8px",
-                      marginBottom: "15px",
-                    }}
-                  >
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
                     <div
                       style={{
-                        width: "10px",
-                        height: "10px",
-                        borderRadius: "50%",
-                        background: "#ef4444",
-                        animation: "blink 1.5s infinite",
-                      }}
-                    />
-                    <span
-                      style={{
-                        color: "#ef4444",
-                        fontSize: "0.85rem",
-                        fontWeight: "600",
+                        width: "52px",
+                        height: "52px",
+                        borderRadius: "12px",
+                        background: card.lightColor,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        fontSize: "1.75rem",
                       }}
                     >
-                      Alerts Active
-                    </span>
-                  </div>
-                )}
+                      {card.icon}
+                    </div>
 
-                {/* View Button */}
+                    {card.stats.active > 0 && (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          background: "#dcfce7",
+                          padding: "4px 10px",
+                          borderRadius: "20px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: "8px",
+                            height: "8px",
+                            borderRadius: "50%",
+                            background: "#16a34a",
+                            animation: "pulse 2s infinite",
+                          }}
+                        />
+                        <span style={{ fontSize: "0.8rem", fontWeight: "600", color: "#16a34a" }}>
+                          {card.stats.active} Active
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <h3
+                    style={{
+                      fontSize: "1.125rem",
+                      fontWeight: "600",
+                      color: "#0f172a",
+                      margin: "16px 0 6px",
+                    }}
+                  >
+                    {card.title}
+                  </h3>
+                  <p
+                    style={{
+                      fontSize: "0.875rem",
+                      color: "#64748b",
+                      margin: 0,
+                      lineHeight: "1.5",
+                    }}
+                  >
+                    {card.description}
+                  </p>
+                </div>
+
+                {/* Card Footer */}
                 <div
                   style={{
-                    marginTop: "20px",
-                    padding: "10px 20px",
-                    background: `linear-gradient(135deg, ${card.gradient})`,
-                    borderRadius: "10px",
-                    color: "white",
-                    fontWeight: "600",
-                    textAlign: "center",
-                    fontSize: "0.9rem",
+                    padding: "16px 24px",
+                    background: "#fafafa",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
                   }}
                 >
-                  View Alerts →
+                  <div style={{ display: "flex", gap: "24px" }}>
+                    <div>
+                      <p style={{ margin: 0, fontSize: "0.75rem", color: "#94a3b8", textTransform: "uppercase" }}>
+                        Total
+                      </p>
+                      <p style={{ margin: 0, fontSize: "1.25rem", fontWeight: "700", color: "#0f172a" }}>
+                        {card.stats.total}
+                      </p>
+                    </div>
+                    <div>
+                      <p style={{ margin: 0, fontSize: "0.75rem", color: "#94a3b8", textTransform: "uppercase" }}>
+                        Active
+                      </p>
+                      <p style={{ margin: 0, fontSize: "1.25rem", fontWeight: "700", color: "#16a34a" }}>
+                        {card.stats.active}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      color: card.color,
+                      fontWeight: "600",
+                      fontSize: "0.875rem",
+                    }}
+                  >
+                    Manage
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M5 12h14M12 5l7 7-7 7" />
+                    </svg>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
         )}
+
+        {/* Quick Actions */}
+        <div
+          style={{
+            marginTop: "32px",
+            background: "white",
+            borderRadius: "12px",
+            border: "1px solid #e2e8f0",
+            padding: "24px",
+          }}
+        >
+          <h2 style={{ fontSize: "1rem", fontWeight: "600", color: "#0f172a", margin: "0 0 16px 0" }}>
+            Quick Actions
+          </h2>
+          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
+            <button
+              onClick={() => router.push("/home/Alert/real-time")}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "10px 16px",
+                background: "#0891b2",
+                color: "white",
+                border: "none",
+                borderRadius: "8px",
+                fontSize: "0.875rem",
+                fontWeight: "500",
+                cursor: "pointer",
+                transition: "all 0.2s ease",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "#0e7490")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "#0891b2")}
+            >
+              <span>⚡</span> New Real-Time Alert
+            </button>
+            <button
+              onClick={() => router.push("/home/Alert/consumption")}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "10px 16px",
+                background: "#f59e0b",
+                color: "white",
+                border: "none",
+                borderRadius: "8px",
+                fontSize: "0.875rem",
+                fontWeight: "500",
+                cursor: "pointer",
+                transition: "all 0.2s ease",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "#d97706")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "#f59e0b")}
+            >
+              <span>📊</span> New Consumption Alert
+            </button>
+            <button
+              onClick={() => router.push("/home/Alert/daily-kld")}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "10px 16px",
+                background: "#8b5cf6",
+                color: "white",
+                border: "none",
+                borderRadius: "8px",
+                fontSize: "0.875rem",
+                fontWeight: "500",
+                cursor: "pointer",
+                transition: "all 0.2s ease",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "#7c3aed")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "#8b5cf6")}
+            >
+              <span>💧</span> New Daily KLD Alert
+            </button>
+            <button
+              onClick={fetchAlertCounts}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "10px 16px",
+                background: "#f1f5f9",
+                color: "#475569",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+                fontSize: "0.875rem",
+                fontWeight: "500",
+                cursor: "pointer",
+                transition: "all 0.2s ease",
+              }}
+              onMouseEnter={(e) => (e.currentTarget.style.background = "#e2e8f0")}
+              onMouseLeave={(e) => (e.currentTarget.style.background = "#f1f5f9")}
+            >
+              <span>🔄</span> Refresh Data
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Add Animations */}
-      <style jsx>{`
-        @keyframes pulse {
-          0%, 100% {
-            transform: scale(1);
-            opacity: 1;
+      {/* Animations */}
+      <style jsx global>{`
+        @keyframes spin {
+          from {
+            transform: rotate(0deg);
           }
-          50% {
-            transform: scale(1.1);
-            opacity: 0.9;
+          to {
+            transform: rotate(360deg);
           }
         }
-
-        @keyframes blink {
-          0%, 100% {
+        @keyframes pulse {
+          0%,
+          100% {
             opacity: 1;
           }
           50% {
-            opacity: 0.3;
+            opacity: 0.5;
           }
         }
       `}</style>
